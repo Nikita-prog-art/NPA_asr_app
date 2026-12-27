@@ -37,7 +37,10 @@ jobs:
       matrix:
         include:
           - name: Linux x86_64
-            os: ubuntu-latest
+            # Pinned: ubuntu-latest moved to a newer image whose glibc (2.43)
+            # made the v0.2.0 asset fail on Debian 13 / Ubuntu 24.04.  This
+            # image needs at most GLIBC_2.38, like v0.1.0.
+            os: ubuntu-24.04
             artifact: release-linux-x86_64
             suffix: linux-x86_64
           - name: Windows x86_64
