@@ -138,8 +138,11 @@ bool Controller::reload_model_sync(const std::string & path, std::string * err) 
     }
     recognizer_ = std::move(rec);
     settings_.model_path = path;
-    const bool has_raw = recognizer_->has_raw_head();
-    recognizer_->set_output_raw(settings_.output_head == "raw" && has_raw);
+    {
+        std::string mode = settings_.output_head;
+        if (!recognizer_->has_output_mode(mode)) mode = recognizer_->default_output_mode();
+        recognizer_->set_output_mode(mode);
+    }
     {
         std::lock_guard<std::mutex> lk(mutex_);
         status_.model_loaded = true;
@@ -148,7 +151,8 @@ bool Controller::reload_model_sync(const std::string & path, std::string * err) 
         status_.model_path = path;
         status_.model_name = recognizer_->hp().model_name;
         status_.n_threads = settings_.n_threads;
-        status_.has_raw = has_raw;
+        status_.can_e2e = recognizer_->has_output_mode("e2e");
+        status_.can_raw = recognizer_->has_output_mode("raw");
         status_.error.clear();
     }
     log("model loaded: " + path);
@@ -175,7 +179,9 @@ void Controller::apply_settings(const Settings & s) {
     settings_ = s;
     if (settings_.n_threads <= 0) settings_.n_threads = default_n_threads();
     if (recognizer_ && head_changed) {
-        recognizer_->set_output_raw(settings_.output_head == "raw" && recognizer_->has_raw_head());
+        std::string mode = settings_.output_head;
+        if (!recognizer_->has_output_mode(mode)) mode = recognizer_->default_output_mode();
+        recognizer_->set_output_mode(mode);
     }
     if (recognizer_ && (threads_changed || s.step_sec != settings_.step_sec)) {
         recognizer_->set_n_threads(settings_.n_threads);
@@ -368,7 +374,7 @@ void Controller::worker_loop() {
                 Transcription tr;
                 std::string err;
                 const bool ok = recognizer_->finish(&tr, &err);
-                const bool raw = settings_.output_head == "raw" && recognizer_->has_raw_head();
+                const bool raw = recognizer_->uses_raw_head();
                 const std::string & out_text = raw ? tr.raw_text : tr.text;
                 if (ok) deliver_text(out_text);
                 {

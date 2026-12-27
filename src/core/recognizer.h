@@ -71,10 +71,18 @@ public:
     bool loaded() const { return loaded_; }
     bool is_zapformer() const { return is_zap_; }
     bool has_raw_head() const { return has_raw_; }
-    // Live streaming text (snapshot/current_text) uses the selected GigaAM-v4
-    // head; finish() always fills both texts and the caller picks one.
-    void set_output_raw(bool raw) { output_raw_ = raw && has_raw_; }
-    bool output_raw() const { return output_raw_ && has_raw_; }
+    // Output modes the model provides: v3 e2e has only "e2e", v3 raw rnnt
+    // only "raw", v4 has both ("e2e" is its primary head, "raw" the secondary).
+    std::vector<std::string> output_modes() const { return output_modes_; }
+    bool has_output_mode(const std::string & mode) const;
+    std::string default_output_mode() const;
+    // Selects what snapshot()/current_text() show while recording; finish()
+    // still fills both the primary text and (for v4) the raw_text fields.
+    bool set_output_mode(const std::string & mode);
+    const std::string & output_mode() const { return output_mode_; }
+    // True when the selected mode is the secondary raw head of GigaAM-v4 (the
+    // raw-only v3 model's primary output is raw but not this secondary head).
+    bool uses_raw_head() const { return output_raw_; }
 
     void set_n_threads(int n);
     int n_threads() const { return cfg_.n_threads; }
@@ -129,6 +137,8 @@ private:
     bool is_zap_ = false;
     bool has_raw_ = false;
     bool output_raw_ = false;
+    std::vector<std::string> output_modes_;
+    std::string output_mode_;
     bool loaded_ = false;
 
     // audio + mel cache (whole recording)

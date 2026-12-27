@@ -25,6 +25,10 @@ const std::string & Tokenizer::piece(int id) const {
 std::string Tokenizer::decode(const std::vector<int> & tokens) const {
     std::string out;
     out.reserve(tokens.size() * 2);
+    if (charwise_) {
+        for (int id : tokens) out += piece(id);
+        return out;
+    }
     for (int id : tokens) {
         const std::string & p = piece(id);
         if (p.empty() || is_control_piece(p)) continue;

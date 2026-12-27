@@ -3,7 +3,8 @@
 ecosystem can read.
 
 Supported families:
-  * GigaAM-v3 `e2e_rnnt`  (HF ai-sage/GigaAM-v3, revision e2e_rnnt)
+  * GigaAM-v3 `e2e_rnnt`  (HF ai-sage/GigaAM-v3, revision e2e_rnnt, SentencePiece)
+  * GigaAM-v3 raw `rnnt`  (HF ai-sage/GigaAM-v3, revision rnnt, 33 chars, no punctuation)
   * GigaAM-v4 `rnnt`      (HF ai-sage/GigaAM-v4, revision rnnt)
 
 The family is detected from config.json.
@@ -18,9 +19,12 @@ Design notes
 * The mel filterbank is stored as (n_mels, n_fft/2+1) so that ggml ne is
   (n_fft/2+1, n_mels) and `ggml_mul_mat(fb, power_spectrogram)` yields mel bands.
   The 320-point Hann window is stored verbatim.
-* The SentencePiece vocabulary is embedded as an array of strings, so the runtime
-  needs no `tokenizer.model` file.  GigaAM-v4 has two heads with their own
-  tokenizers: `tokenizer.ggml.tokens` (e2e) and `tokenizer.ggml.raw_tokens`.
+* The vocabulary is embedded as an array of strings, so the runtime needs no
+  `tokenizer.model` file.  `tokenizer.ggml.model` says how to decode it:
+  `gigaam_spm` (SentencePiece, the e2e models) or `gigaam_char` (plain
+  concatenation, the raw GigaAM-v3 rnnt revision).  GigaAM-v4 has two heads with
+  their own SentencePiece vocabularies: `tokenizer.ggml.tokens` (e2e) and
+  `tokenizer.ggml.raw_tokens`.
 
 Usage:
   convert_gigaam_to_gguf.py --model-dir DIR --out FILE [--quant f16|q8_0|q5_0|q4_0]
@@ -64,6 +68,13 @@ FAMILY_INFO = {
         "repo": "https://huggingface.co/ai-sage/GigaAM-v3",
         "revision": "e2e_rnnt",
         "display": "GigaAM-v3 e2e_rnnt",
+    },
+    "v3_raw": {
+        "id": "gigaam-v3-rnnt",
+        "name": "GigaAM-v3 rnnt (raw)",
+        "repo": "https://huggingface.co/ai-sage/GigaAM-v3",
+        "revision": "rnnt",
+        "display": "GigaAM-v3 rnnt (raw)",
     },
     "v4": {
         "id": "gigaam-v4-rnnt",
@@ -235,7 +246,24 @@ def detect_family(cfg: dict) -> str:
         return "v4"
     if "heads" in c and "encoder" in c and "model" not in c:
         return "v4"
+    inner = c.get("model", {}).get("cfg", {})
+    decoding = inner.get("decoding", {}) if isinstance(inner, dict) else {}
+    vocab = decoding.get("vocabulary") if isinstance(decoding, dict) else None
+    if isinstance(vocab, list) and vocab and not decoding.get("model_path"):
+        return "v3_raw"
     return "v3"
+
+
+def validate_v3(cfg: dict) -> str | None:
+    """Returns an error message for unsupported GigaAM-v3 revisions."""
+    inner = cfg.get("cfg", {}).get("model", {}).get("cfg", {})
+    if inner.get("model_class") != "rnnt":
+        return (f"only the RNN-T revisions of GigaAM-v3 are supported "
+                f"(model_class={inner.get('model_class')!r})")
+    head = inner.get("head", {})
+    if not str(head.get("_target_", "")).endswith("RNNTHead"):
+        return f"only the RNN-T revisions of GigaAM-v3 are supported (head={head.get('_target_')!r})"
+    return None
 
 
 def validate_v4(cfg: dict) -> str | None:
@@ -273,7 +301,19 @@ def build_writer_v3(model_dir: Path, cfg: dict, quant: str, out: Path) -> GGUFWr
     pre = inner["preprocessor"]
     dec = inner["head"]["decoder"]
     joint = inner["head"]["joint"]
-    vocab = read_vocab(model_dir)
+    decoding = inner.get("decoding", {})
+    char_vocab = decoding.get("vocabulary")
+    charwise = isinstance(char_vocab, list) and len(char_vocab) > 0
+    if charwise:
+        vocab = [str(piece) for piece in char_vocab]
+        tokenizer_model = "gigaam_char"
+        heads = "raw"
+    else:
+        vocab = read_vocab(model_dir)
+        tokenizer_model = "gigaam_spm"
+        heads = "e2e"
+    if int(dec["num_classes"]) != len(vocab) + 1:
+        raise RuntimeError(f"decoder num_classes={dec['num_classes']} != len(vocab)+1={len(vocab) + 1}")
 
     w = GGUFWriter(str(out), arch=ARCH)
     w.add_name(f"GigaAM-v3 {inner['model_name']}")
@@ -307,9 +347,9 @@ def build_writer_v3(model_dir: Path, cfg: dict, quant: str, out: Path) -> GGUFWr
     w.add_uint32(f"{ARCH}.decoder.joint_hidden", joint["joint_hidden"])
     w.add_uint32(f"{ARCH}.decoder.max_symbols_per_step", 10)
     w.add_uint32(f"{ARCH}.vocab_size", len(vocab))
-    w.add_string(f"{ARCH}.heads", "e2e")
-    # tokenizer
-    w.add_string("tokenizer.ggml.model", "gigaam_spm")
+    w.add_string(f"{ARCH}.heads", heads)
+    # tokenizer: SentencePiece pieces or the raw char-wise alphabet
+    w.add_string("tokenizer.ggml.model", tokenizer_model)
     w.add_array("tokenizer.ggml.tokens", vocab)
     return w
 
@@ -561,11 +601,10 @@ def main() -> int:
 
     cfg = json.loads((args.model_dir / "config.json").read_text())
     family = detect_family(cfg)
-    if family == "v4":
-        bad = validate_v4(cfg)
-        if bad:
-            print(f"error: {bad}", file=sys.stderr)
-            return 2
+    bad = validate_v4(cfg) if family == "v4" else validate_v3(cfg)
+    if bad:
+        print(f"error: {bad}", file=sys.stderr)
+        return 2
 
     if args.list_tensors:
         if family == "v4":
@@ -587,6 +626,7 @@ def main() -> int:
 
     default_out = {
         "v3": "gigaam-v3-e2e_rnnt",
+        "v3_raw": "gigaam-v3-rnnt",
         "v4": "gigaam-v4-rnnt",
     }[family] + f"-{args.quant}.gguf"
     out = args.out or (args.model_dir / default_out)

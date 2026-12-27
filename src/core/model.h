@@ -44,6 +44,8 @@ struct HParams {
     std::vector<std::string> head_names;
     std::vector<std::string> vocab;
     std::vector<std::string> vocab_raw;
+    // "gigaam_spm" (SentencePiece) or "gigaam_char" (raw v3 rnnt alphabet)
+    std::string tokenizer_model = "gigaam_spm";
 
     // ---- GigaAM-v4 / Zapformer encoder -----------------------------------
     struct ZapStack {

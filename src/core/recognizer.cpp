@@ -69,9 +69,36 @@ bool Recognizer::init(const RecognizerConfig & cfg, std::string * err) {
         if (!encoder_.init(model_, err)) return false;
         if (!rnnt_.init(model_, err)) return false;
     }
-    tokenizer_ = Tokenizer(hp.vocab);
+    tokenizer_ = Tokenizer(hp.vocab, hp.tokenizer_model == "gigaam_char");
     if (has_raw_) raw_tokenizer_ = Tokenizer(hp.vocab_raw);
+    output_modes_.clear();
+    for (const std::string & name : hp.head_names) {
+        if ((name == "e2e" || name == "raw") &&
+            std::find(output_modes_.begin(), output_modes_.end(), name) == output_modes_.end()) {
+            output_modes_.push_back(name);
+        }
+    }
+    if (output_modes_.empty()) output_modes_.push_back("e2e");
+    output_mode_ = default_output_mode();
+    output_raw_ = false;
     loaded_ = true;
+    return true;
+}
+
+bool Recognizer::has_output_mode(const std::string & mode) const {
+    return std::find(output_modes_.begin(), output_modes_.end(), mode) != output_modes_.end();
+}
+
+std::string Recognizer::default_output_mode() const {
+    if (has_output_mode("e2e")) return "e2e";
+    if (!output_modes_.empty()) return output_modes_.front();
+    return "e2e";
+}
+
+bool Recognizer::set_output_mode(const std::string & mode) {
+    if (!has_output_mode(mode)) return false;
+    output_mode_ = mode;
+    output_raw_ = mode == "raw" && has_raw_;
     return true;
 }
 

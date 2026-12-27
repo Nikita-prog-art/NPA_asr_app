@@ -125,6 +125,7 @@ bool Model::load(const std::string & path, std::string * err) {
     hp_.model_name = kv_str(g, "gigaam.model_name", "gigaam");
     hp_.arch       = kv_str(g, "gigaam.arch", "conformer");
     hp_.head_names = split_csv(kv_str(g, "gigaam.heads", "e2e"));
+    hp_.tokenizer_model = kv_str(g, "tokenizer.ggml.model", "gigaam_spm");
     hp_.sample_rate = static_cast<int>(kv_int(g, "gigaam.sample_rate", 16000));
     hp_.n_mels      = static_cast<int>(kv_int(g, "gigaam.n_mels", 64));
     hp_.n_fft       = static_cast<int>(kv_int(g, "gigaam.n_fft", 320));

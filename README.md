@@ -2,7 +2,7 @@
 
 Кроссплатформенное (Windows + Linux) приложение для распознавания русской речи
 моделями [`ai-sage/GigaAM-v3`](https://huggingface.co/ai-sage/GigaAM-v3)
-(revision `e2e_rnnt`) и [`ai-sage/GigaAM-v4`](https://huggingface.co/ai-sage/GigaAM-v4)
+(revisions `e2e_rnnt` и `rnnt`) и [`ai-sage/GigaAM-v4`](https://huggingface.co/ai-sage/GigaAM-v4)
 (revision `rnnt`) на экосистеме **ggml** (llama.cpp / ggml / whisper.cpp): свой
 Conformer-энкодер (v3) и Zapformer-энкодер (v4) с RNN-T-декодерами на графах
 ggml, без Python и без libtorch в рантайме.
@@ -13,6 +13,9 @@ ggml, без Python и без libtorch в рантайме.
   энкодера — `e2e` (с пунктуацией и нормализацией чисел, используется по
   умолчанию) и `raw` (дословный). Режим переключается в главном окне рядом с
   кнопками «Скопировать последний текст» / «Стереть» (в CLI: `--head raw`).
+* **GigaAM-v3 rnnt (raw)**: отдельная ревизия `rnnt` — посимвольная RNN-T-модель
+  без пунктуации, регистра и нормализации чисел (32 буквы + пробел). В главном
+  окне её режим зафиксирован на `raw`; у `e2e_rnnt` — на `e2e`.
 * **Сворачивается в трей** (Windows): крестик прячет окно, распознавание и
   сочетание клавиш продолжают работать, значок рядом с часами возвращает окно и
   умеет выйти. Явная кнопка «Выход» есть внизу «Настроек».
@@ -63,6 +66,17 @@ ggml, без Python и без libtorch в рантайме.
 «Запиши встречу на пятнадцатое марта в четырнадцать тридцать.»
   → Запиши встречу на 15 марта в 14:30.
 ```
+
+Для **GigaAM-v3 rnnt (raw)** (revision `rnnt`, 221.9M параметров) на том же
+наборе wav:
+
+| Проверка | Результат |
+|---|---|
+| log-mel фронтенд против `torchaudio` | `max_abs = 8.9e-05` |
+| энкодер целиком (f32) | `max_abs = 3.2e-06` на диапазоне до ±131 |
+| **жадные токены** | **идентичны** эталону на 3 тестовых файлах; для `medium` — на всех четырёх квантизациях (`f16`, `q8_0`, `q5_0`, `q4_0`) |
+| текст | совпадает с эталоном, посимвольный: «привет это тест распознавания речи» |
+| потоковый финальный проход и режим `raw` | те же токены/текст, что у офлайн-распознавания |
 
 Для **GigaAM-v4 rnnt** та же проверка по шагам (на том же наборе wav):
 
@@ -129,8 +143,18 @@ push-to-talk реплики это не задевает, а длинные лу
          декодирование (max 10 символов/кадр); у v4 две головы — e2e и raw
                                       │
                                       ▼
-         SentencePiece (словари зашиты в GGUF) ──► текст
+         SentencePiece или посимвольный словарь (зашиты в GGUF) ──► текст
 ```
+
+**Про GigaAM-v3 rnnt (raw).** Это тот же Conformer-энкодер v3, но головы RNN-T
+обучены на «сырых» транскриптах: словарь состоит из 33 символов — пробела и 32
+русских букв (без `ё`), blank = 33. Токены просто склеиваются при декодировании
+(`tokenizer.ggml.model = gigaam_char` в GGUF), поэтому текст получается
+строчными буквами, без знаков препинания и с числами словами. В каталоге модель
+называется `GigaAM-v3 rnnt (raw)`, в приложении — `v3_rnnt`; режим вывода у неё
+один (`raw`), поэтому переключатель «Режим:» в главном окне зафиксирован на
+`raw`. Ревизия `rnnt` официального репозитория не содержит `tokenizer.model`:
+словарь берётся из `decoding.vocabulary` в `config.json`.
 
 **Про GigaAM-v4.** Модель состоит из причинного 2-D свёрточного фронтенда
 (три свёртки по спектрограмме, ConvNeXt, шаг 4 кадра = 40 мс), трёх стеков
@@ -277,25 +301,33 @@ swap=8GB
 1. **Скачать из приложения** (вкладка «Модели» → «Каталог моделей»): приложение
    читает `models/manifest.json` из репозитория/релиза, показывает доступные
    модели и квантизации и качает выбранную с проверкой SHA-256; рекомендуемая
-   квантизация помечена и стоит в списке первой. В каталоге две модели:
-   `GigaAM-v3 e2e_rnnt` и `GigaAM-v4 rnnt` (файлы v4 лежат в релизе
+   квантизация помечена и стоит в списке первой. В каталоге три модели:
+   `GigaAM-v3 e2e_rnnt`, `GigaAM-v3 rnnt (raw)` и `GigaAM-v4 rnnt` (файлы v3
+   e2e лежат в релизе `models-v3-e2e_rnnt`, raw — в `models-v3-rnnt`, v4 — в
    `models-v4-rnnt`).
-   Чтобы файлы появились, один раз запустите workflow
-   `.github/workflows/convert-model.yml` (Actions → Run workflow), выбрав
-   `family: v4`: он скачает `model.safetensors` (486 МБ), два токенизатора и
-   `config.json` из revision `rnnt`, сконвертирует `f16`, `q8_0`, `q5_0`,
-   `q4_0`, опубликует их как release assets и обновит `models/manifest.json`.
-   Для v3 укажите `family: v3` (там качается `pytorch_model.bin`).
+   Файлы публикует workflow `.github/workflows/convert-model.yml`
+   (Actions → Run workflow): `family: v4` скачивает `model.safetensors` (486 МБ),
+   два токенизатора и `config.json` из revision `rnnt`; `family: v3` —
+   `pytorch_model.bin` и `tokenizer.model` из revision `e2e_rnnt`;
+   `family: v3_raw` — `pytorch_model.bin` и `config.json` из revision `rnnt`
+   (отдельного файла токенизатора у неё нет). Затем он конвертирует `f16`,
+   `q8_0`, `q5_0`, `q4_0`, публикует их как release assets и обновляет
+   `models/manifest.json`.
    Вход `recommend` (по умолчанию `q4_0`) выбирает квантизацию, которую
    приложение советует.
 2. **Сконвертировать самому** (Python, ~1 минута):
    ```bash
    python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
    python -m pip install gguf==0.19.0 numpy sentencepiece safetensors
-   # v3: config.json, tokenizer.model, pytorch_model.bin из revision e2e_rnnt
+   # v3 e2e: config.json, tokenizer.model, pytorch_model.bin из revision e2e_rnnt
    python tools/convert_gigaam_to_gguf.py \
        --model-dir models/hf/gigaam-v3-e2e_rnnt \
        --out models/gguf/gigaam-v3-e2e_rnnt-q4_0.gguf --quant q4_0 \
+       --manifest models/manifest.json --recommend
+   # v3 raw: config.json, pytorch_model.bin из revision rnnt (словарь в config.json)
+   python tools/convert_gigaam_to_gguf.py \
+       --model-dir models/hf/gigaam-v3-rnnt \
+       --out models/gguf/gigaam-v3-rnnt-q4_0.gguf --quant q4_0 \
        --manifest models/manifest.json --recommend
    # v4: config.json, e2e_tokenizer.model, raw_tokenizer.model, model.safetensors
    #     из revision rnnt
@@ -327,6 +359,15 @@ swap=8GB
 | `q8_0` | 275 МБ |
 | `q5_0` | 189 МБ |
 | `q4_0` (рекомендуется) | 160 МБ |
+
+Размеры GigaAM-v3 rnnt (raw) в GGUF:
+
+| квантизация | размер |
+|---|---|
+| `f16` | 446 МБ |
+| `q8_0` | 269 МБ |
+| `q5_0` | 198 МБ |
+| `q4_0` (рекомендуется) | 175 МБ |
 
 GigaAM-v4 содержит 238.2M параметров (v3 — 222.5M). Сравнение качества v4 с v3
 и другими моделями — в карточке модели на Hugging Face (средний WER на их
@@ -437,22 +478,27 @@ GigaAM-v4 содержит 238.2M параметров (v3 — 222.5M). Срав
 ```bash
 npa_asr -m model.gguf -i audio.wav          # офлайн-распознавание файла
 npa_asr -m model.gguf -i audio.wav --stream # эмуляция потока кусками по 100 мс
-npa_asr -m model.gguf -i audio.wav --head raw  # GigaAM-v4: дословный (raw) выход
+npa_asr -m model.gguf -i audio.wav --head raw  # GigaAM-v4: raw-выход (у v3 raw он и так основной)
 npa_asr -m model.gguf --mic                 # push-to-talk без GUI
 npa_asr --list-devices                      # устройства захвата
 npa_asr --list-models                       # локальные .gguf
-npa_asr --download                          # скачать рекомендуемую квантизацию v3 (q4_0)
+npa_asr --download                          # скачать рекомендуемую квантизацию v3 e2e (q4_0)
+npa_asr --download v3-raw                   # ...или GigaAM-v3 rnnt (raw)
 npa_asr --download v4                       # ...или GigaAM-v4 rnnt
 npa_asr --download v4 --quant q8_0          # ...с конкретной квантизацией
 npa_asr --info                              # CPU-базлайн, потоки, каталоги
 npa_asr --install-status                    # состояние установки/автозапуска
 ```
 
-`--head` работает для `-i`, `--stream` и `--record`. В GUI выпадающий список
-«Режим:» стоит в главном окне сразу после кнопок «Скопировать последний текст» и
-«Стереть»; выбор сохраняется в `settings.json` (`"output_head": "e2e"|"raw"`).
-Если у модели одна голова (GigaAM-v3), список зафиксирован на `e2e` и
-неактивен. Режим `--mic` использует `output_head` из настроек.
+`--head` работает для `-i`, `--stream` и `--record`; у GigaAM-v3 rnnt (raw)
+единственный выход и так `raw`, поэтому `--head raw` ничего не меняет, а
+`--head e2e` печатает предупреждение. В GUI выпадающий список «Режим:» стоит в
+главном окне сразу после кнопок «Скопировать последний текст» и «Стереть»;
+выбор сохраняется в `settings.json` (`"output_head": "e2e"|"raw"`). Если у
+модели один выход, список неактивен и зафиксирован на нём: `e2e` у GigaAM-v3
+e2e_rnnt и `raw` у GigaAM-v3 rnnt (raw); у GigaAM-v4 доступны оба. Режим
+`--mic` использует `output_head` из настроек. Скачать модель из CLI можно по
+алиасам `v3`, `v3-raw`, `v4` или по полному id (`gigaam-v3-rnnt`).
 
 ### Горячие клавиши на Linux
 
@@ -482,10 +528,10 @@ src/net/                    загрузка моделей (WinHTTP / libcurl �
 src/app/                    настройки, установка/автозапуск, менеджер моделей, контроллер, GUI, CLI
 tools/                      конвертер в GGUF, генераторы эталонов (v3 и v4), тесты, оценка качества (score_asr.py)
 scripts/                    сборка под Linux/Windows
-.github/workflows/          build.yml (вручную), release.yml (по тегу v*), convert-model.yml (v3/v4, вручную)
+.github/workflows/          build.yml (вручную), release.yml (по тегу v*), convert-model.yml (v3/v3_raw/v4, вручную)
 ```
 
-Тесты и эталоны (нужен Python-venv с torch). `ref_gigaam.py` (v3) и
+Тесты и эталоны (нужен Python-venv с torch). `ref_gigaam.py` (v3 e2e и raw) и
 `ref_gigaam_v4.py` (v4) прогоняют официальный `modeling_gigaam.py` с Hugging
 Face на любом 16-кГц wav и выгружают эталонные тензоры, `asr_test` сверяет с
 ними C++/ggml-реализацию:
@@ -493,12 +539,18 @@ Face на любом 16-кГц wav и выгружают эталонные те
 ```bash
 python -m venv .venv && .venv/bin/pip install torch --index-url https://download.pytorch.org/whl/cpu
 .venv/bin/pip install numpy sentencepiece omegaconf hydra-core transformers torchaudio safetensors soundfile
-# GigaAM-v3
+# GigaAM-v3 e2e_rnnt (по умолчанию --model-dir models/hf/gigaam-v3-e2e_rnnt)
 .venv/bin/python tools/ref_gigaam.py my_audio.wav --dump goldens.npz --dump-layers
 .venv/bin/python tools/dump_goldens.py goldens.npz goldens.bin
 ./build/bin/asr_test mel models/gguf/gigaam-v3-e2e_rnnt-f16.gguf goldens.bin   # мел против torchaudio
 ./build/bin/asr_test enc models/gguf/gigaam-v3-e2e_rnnt-f16.gguf goldens.bin   # энкодер по слоям
 ./build/bin/asr_test run models/gguf/gigaam-v3-e2e_rnnt-f16.gguf goldens.bin   # токены + текст, офлайн и стрим
+# GigaAM-v3 rnnt (raw): в models/hf/gigaam-v3-rnnt только config.json и
+# pytorch_model.bin из revision rnnt; --model-dir обязателен
+.venv/bin/python tools/ref_gigaam.py my_audio.wav --model-dir models/hf/gigaam-v3-rnnt \
+    --dump goldens_v3rnnt.npz --dump-layers
+.venv/bin/python tools/dump_goldens.py goldens_v3rnnt.npz goldens_v3rnnt.bin
+./build/bin/asr_test run models/gguf/gigaam-v3-rnnt-q4_0.gguf goldens_v3rnnt.bin
 # GigaAM-v4 (в models/hf/gigaam-v4-rnnt: config.json, model.safetensors,
 #            e2e_tokenizer.model, raw_tokenizer.model из revision rnnt)
 .venv/bin/python tools/ref_gigaam_v4.py my_audio.wav --dump goldens_v4.npz --layers

@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""PyTorch reference pipeline for GigaAM-v3 e2e_rnnt.
+"""PyTorch reference pipeline for GigaAM-v3 RNN-T models (e2e_rnnt and raw rnnt).
 
 Builds the *official* model code (from .ref/modeling_gigaam.py, downloaded from
 the HF repo) on top of the local state dict, runs it on a wav file and dumps
 intermediate tensors as goldens for the C++/ggml implementation.
 
+The e2e_rnnt revision uses a SentencePiece tokenizer (tokenizer.model), while
+the raw rnnt revision is char-wise: its config carries the 33 characters in
+decoding.vocabulary and there is no tokenizer file.
+
 Usage:
-  tools/ref_gigaam.py <wav> [--dump OUT.npz] [--dump-layers] [--text-only]
+  tools/ref_gigaam.py <wav> [--model-dir DIR] [--dump OUT.npz] [--dump-layers] [--text-only]
 """
 from __future__ import annotations
 
@@ -30,8 +34,12 @@ import modeling_gigaam as mg  # noqa: E402
 
 def load_model(model_dir: Path, dtype=torch.float32):
     cfg_json = json.loads((model_dir / "config.json").read_text())
-    cfg = omegaconf.OmegaConf.create(cfg_json["cfg"]["model"]["cfg"])
-    cfg.decoding.model_path = str(model_dir / "tokenizer.model")
+    inner = cfg_json["cfg"]["model"]["cfg"]
+    cfg = omegaconf.OmegaConf.create(inner)
+    # e2e_rnnt has decoding.vocabulary = null and needs tokenizer.model;
+    # the raw rnnt revision is char-wise (vocabulary is a list, no tokenizer).
+    if not inner.get("decoding", {}).get("vocabulary"):
+        cfg.decoding.model_path = str(model_dir / "tokenizer.model")
     model = mg.GigaAMASR(cfg)
     sd = torch.load(model_dir / "pytorch_model.bin", map_location="cpu", weights_only=False)
     if "state_dict" in sd:

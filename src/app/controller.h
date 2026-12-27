@@ -27,7 +27,8 @@ namespace asr::app {
 struct AppStatus {
     bool model_loaded = false;
     bool model_loading = false;
-    bool has_raw = false;       // loaded model has the GigaAM-v4 "raw" head
+    bool can_e2e = false;       // loaded model provides the e2e output mode
+    bool can_raw = false;       // loaded model provides the raw output mode
     bool listening = false;   // hotkey backend active
     bool recording = false;
     bool busy = false;        // finishing / loading

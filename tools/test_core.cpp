@@ -454,38 +454,44 @@ static int test_run(const std::string & model_path, const std::string & gold_pat
         std::printf("  NOTE: streaming text differs from the offline text\n");
     }
 
-    // Output-head selection: one streaming pass over the whole clip makes the
-    // live snapshot equal to the offline decode, so the e2e/raw choice can be
-    // checked exactly.  A model without a raw head must ignore set_output_raw.
+    // Output-mode selection: one streaming pass over the whole clip makes the
+    // live snapshot equal to the offline decode, so each available mode can be
+    // checked exactly; modes a model does not provide must be rejected.
     {
         RecognizerConfig hcfg = cfg;
         hcfg.step_sec = 0.01f;
         hcfg.min_window_sec = 0.4f;
         Recognizer hrec;
         if (!hrec.init(hcfg, &err)) {
-            std::fprintf(stderr, "head init: %s\n", err.c_str());
+            std::fprintf(stderr, "mode init: %s\n", err.c_str());
             return 1;
         }
         hrec.begin();
         hrec.feed(wav, n);
-        hrec.set_output_raw(false);
-        const std::string live_e2e = hrec.current_text();
-        const bool raw_head = hrec.has_raw_head();
-        hrec.set_output_raw(true);
-        const std::string live_raw = hrec.current_text();
-        const bool e2e_ok = live_e2e == off.text;
-        const bool raw_ok = raw_head ? (live_raw == off.raw_text) : (live_raw == off.text);
-        std::printf("output head: e2e %s, raw %s%s\n", e2e_ok ? "IDENTICAL" : "DIFFERENT",
-                    raw_ok ? "IDENTICAL" : "DIFFERENT",
-                    raw_head ? "" : " (model has no raw head: raw ignored)");
-        if (!e2e_ok || !raw_ok) {
-            std::printf("  e2e got: \"%s\"\n  want:    \"%s\"\n", live_e2e.c_str(), off.text.c_str());
-            if (raw_head) {
-                std::printf("  raw got: \"%s\"\n  want:    \"%s\"\n", live_raw.c_str(),
-                            off.raw_text.c_str());
+        const std::vector<std::string> modes = hrec.output_modes();
+        std::printf("output modes:");
+        for (const std::string & m : modes) std::printf(" %s", m.c_str());
+        std::printf("\n");
+        bool modes_ok = true;
+        for (const std::string & mode : modes) {
+            const bool selected = hrec.set_output_mode(mode);
+            const std::string live = hrec.current_text();
+            const bool secondary_raw = mode == "raw" && hrec.has_raw_head();
+            const std::string & want = secondary_raw ? off.raw_text : off.text;
+            const bool mode_ok = selected && live == want;
+            std::printf("  mode %-3s %s\n", mode.c_str(), mode_ok ? "IDENTICAL" : "DIFFERENT");
+            if (!mode_ok) {
+                std::printf("    got:  \"%s\"\n    want: \"%s\"\n", live.c_str(), want.c_str());
+                modes_ok = false;
             }
-            rc = 1;
         }
+        for (const char * mode : {"e2e", "raw"}) {
+            if (hrec.has_output_mode(mode)) continue;
+            const bool rejected = !hrec.set_output_mode(mode);
+            std::printf("  mode %-3s %s\n", mode, rejected ? "rejected (not provided)" : "ACCEPTED?");
+            if (!rejected) modes_ok = false;
+        }
+        if (!modes_ok) rc = 1;
     }
 
     // Release path: samples drained after the key is up are appended without

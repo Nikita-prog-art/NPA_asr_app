@@ -884,13 +884,18 @@ void draw_main_panel(GuiState & ui, Controller & controller, GLFWwindow * window
         ui.copy_status.clear();
     }
 
-    // Output head (GigaAM-v4 has e2e and raw; GigaAM-v3 has e2e only).  A model
-    // with one head fixes the choice to it: the combo is disabled and the mode
-    // is clamped to e2e (also in settings.json) once the model is loaded.
-    const bool has_raw = st.has_raw;
-    if (st.model_loaded && !has_raw && ui.settings.output_head != "e2e") {
-        ui.settings.output_head = "e2e";
-        touch_settings(ui);
+    // Output mode (e2e/raw).  GigaAM-v4 provides both; GigaAM-v3 e2e_rnnt only
+    // e2e and GigaAM-v3 raw rnnt only raw.  A model with one mode fixes the
+    // choice to it: the combo is disabled and the saved setting is clamped.
+    const bool can_e2e = st.can_e2e;
+    const bool can_raw = st.can_raw;
+    const bool both_modes = can_e2e && can_raw;
+    if (st.model_loaded) {
+        const bool mode_ok = (ui.settings.output_head == "raw") ? can_raw : can_e2e;
+        if (!mode_ok) {
+            ui.settings.output_head = can_e2e ? "e2e" : "raw";
+            touch_settings(ui);
+        }
     }
     // Keep the combo on the same row as the buttons at 100 %, but let it wrap
     // onto its own row when the interface scale is larger and it would not fit.
@@ -902,23 +907,24 @@ void draw_main_panel(GuiState & ui, Controller & controller, GLFWwindow * window
     ImGui::TextUnformatted("Режим:");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(combo_w);
-    const char * head_text = (has_raw && ui.settings.output_head == "raw") ? "raw" : "e2e";
-    ImGui::BeginDisabled(!has_raw);
+    const bool want_raw = ui.settings.output_head == "raw";
+    const bool show_raw = can_raw && (want_raw || !can_e2e);
+    const char * head_text = show_raw ? "raw" : "e2e";
+    ImGui::BeginDisabled(!both_modes);
     if (ImGui::BeginCombo("##output_head", head_text)) {
-        const bool e2e_selected = !(has_raw && ui.settings.output_head == "raw");
-        if (ImGui::Selectable("e2e", e2e_selected) && ui.settings.output_head != "e2e") {
+        const bool e2e_selected = can_e2e && !(can_raw && want_raw);
+        if (can_e2e && ImGui::Selectable("e2e", e2e_selected) &&
+            ui.settings.output_head != "e2e") {
             ui.settings.output_head = "e2e";
             touch_settings(ui);
         }
         if (e2e_selected) ImGui::SetItemDefaultFocus();
-        if (has_raw) {
-            const bool raw_selected = ui.settings.output_head == "raw";
-            if (ImGui::Selectable("raw", raw_selected) && !raw_selected) {
-                ui.settings.output_head = "raw";
-                touch_settings(ui);
-            }
-            if (raw_selected) ImGui::SetItemDefaultFocus();
+        const bool raw_selected = can_raw && want_raw;
+        if (can_raw && ImGui::Selectable("raw", raw_selected) && !raw_selected) {
+            ui.settings.output_head = "raw";
+            touch_settings(ui);
         }
+        if (raw_selected) ImGui::SetItemDefaultFocus();
         ImGui::EndCombo();
     }
     const bool head_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
@@ -926,10 +932,12 @@ void draw_main_panel(GuiState & ui, Controller & controller, GLFWwindow * window
     if (head_hovered) {
         if (!st.model_loaded) {
             ImGui::SetTooltip(st.model_loading ? "Модель загружается…" : "Модель не загружена");
-        } else if (!has_raw) {
-            ImGui::SetTooltip("Текущая модель поддерживает только e2e");
-        } else {
+        } else if (both_modes) {
             ImGui::SetTooltip("e2e — с пунктуацией и нормализацией чисел; raw — дословный текст");
+        } else if (can_raw) {
+            ImGui::SetTooltip("Текущая модель поддерживает только raw");
+        } else {
+            ImGui::SetTooltip("Текущая модель поддерживает только e2e");
         }
     }
 

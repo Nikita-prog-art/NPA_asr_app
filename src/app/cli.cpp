@@ -38,7 +38,7 @@ void usage() {
         "  npa_asr -m MODEL.gguf --mic      headless push-to-talk (hotkey)\n"
         "  npa_asr --list-devices           list capture devices\n"
         "  npa_asr --list-models            list local .gguf models\n"
-        "  npa_asr --download ID --quant Q  download a published model (ID: gigaam-v3-e2e_rnnt, gigaam-v4-rnnt, or v3/v4)\n"
+        "  npa_asr --download ID --quant Q  download a published model (ID: gigaam-v3-e2e_rnnt, gigaam-v3-rnnt, gigaam-v4-rnnt, or v3/v3-raw/v4)\n"
         "  npa_asr -m MODEL.gguf --record 5   record 5 s from the microphone and transcribe\n"
         "  npa_asr --manifest               show the model catalogue\n"
         "  npa_asr --info                   backend / CPU information\n"
@@ -54,7 +54,8 @@ void usage() {
         "      --record SEC     record SEC seconds from the microphone\n"
         "      --save-wav PATH  write the recorded audio to a wav file\n"
         "      --dump-tokens    print token ids\n"
-        "      --head e2e|raw   GigaAM-v4 output head (default: e2e; raw is only printed to stdout)\n"
+        "      --head e2e|raw   output mode (GigaAM-v4: e2e/raw; v3 raw rnnt is always raw;\n"
+        "                       raw of v4 is only printed to stdout)\n"
         "      --install        установить копию приложения в профиль и включить автозапуск\n"
         "      --install-only   установить копию приложения без автозапуска\n"
         "      --uninstall      удалить автозапуск и установленные файлы\n"
@@ -198,6 +199,7 @@ int cmd_download(const Args & a) {
     }
     std::string id = a.download.empty() ? "gigaam-v3-e2e_rnnt" : a.download;
     if (id == "v3") id = "gigaam-v3-e2e_rnnt";
+    else if (id == "v3-raw" || id == "v3_raw") id = "gigaam-v3-rnnt";
     else if (id == "v4") id = "gigaam-v4-rnnt";
     const asr::net::ModelEntry * e = m.model(id);
     if (!e) {
@@ -250,12 +252,16 @@ int cmd_download(const Args & a) {
 }
 
 // GigaAM-v4 has two heads sharing the encoder: "e2e" (formatted text) and
-// "raw" (verbatim).  The model used to be printed/injected in e2e form; --head
-// selects the other one for the CLI.
+// "raw" (verbatim, the secondary head).  GigaAM-v3 raw rnnt has a single raw
+// output which is already the primary text, so --head raw needs no switch.
 bool want_raw_output(const Args & a, const Recognizer & rec) {
-    if (a.head != "raw") return false;
-    if (rec.has_raw_head()) return true;
-    std::fprintf(stderr, "note: %s has no raw head, using e2e\n", rec.hp().model_name.c_str());
+    if (a.head == "raw" && rec.has_raw_head()) return true;
+    if (a.head == "raw" && rec.has_output_mode("raw")) return false;
+    if (a.head == "raw") {
+        std::fprintf(stderr, "note: %s has no raw mode, using e2e\n", rec.hp().model_name.c_str());
+    } else if (a.head == "e2e" && !rec.has_output_mode("e2e")) {
+        std::fprintf(stderr, "note: %s only provides raw output\n", rec.hp().model_name.c_str());
+    }
     return false;
 }
 
