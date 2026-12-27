@@ -249,9 +249,10 @@ bool manifest_parse(const std::string & text, Manifest * out, std::string * err)
 
 std::vector<std::string> manifest_urls() {
     // Both are produced by the conversion workflow: the checked-in copy is
-    // updated on the main branch, the release asset is attached to the release.
+    // updated on the default branch, the release asset is attached to the
+    // application release the app sees as "latest".
     return {
-        "https://raw.githubusercontent.com/Nikita-prog-art/NPA_asr_app/main/models/manifest.json",
+        "https://raw.githubusercontent.com/Nikita-prog-art/NPA_asr_app/master/models/manifest.json",
         "https://github.com/Nikita-prog-art/NPA_asr_app/releases/latest/download/manifest.json",
     };
 }

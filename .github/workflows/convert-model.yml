@@ -154,7 +154,7 @@ jobs:
             --title "$TITLE" --notes "$NOTES"
           gh release upload "$TAG" models/gguf/*.gguf models/manifest.json --clobber
 
-      - name: Commit the manifest so the app finds it on the main branch
+      - name: Commit the manifest so the app finds it on the default branch
         run: |
           set -euo pipefail
           python tools/make_manifest_header.py

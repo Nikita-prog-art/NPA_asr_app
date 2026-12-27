@@ -1,5 +1,5 @@
 // Model catalogue: parsed from the manifest JSON published by the conversion
-// workflow (release asset + the copy checked in on the main branch).
+// workflow (release asset + the copy checked in on the default branch).
 #pragma once
 
 #include <cstdint>
