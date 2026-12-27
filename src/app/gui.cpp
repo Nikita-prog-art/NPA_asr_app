@@ -883,12 +883,60 @@ void draw_main_panel(GuiState & ui, Controller & controller, GLFWwindow * window
         ui.last_final.clear();
         ui.copy_status.clear();
     }
+
+    // Output head (GigaAM-v4 has e2e and raw; GigaAM-v3 has e2e only).  A model
+    // with one head fixes the choice to it: the combo is disabled and the mode
+    // is clamped to e2e (also in settings.json) once the model is loaded.
+    const bool has_raw = st.has_raw;
+    if (st.model_loaded && !has_raw && ui.settings.output_head != "e2e") {
+        ui.settings.output_head = "e2e";
+        touch_settings(ui);
+    }
+    // Keep the combo on the same row as the buttons at 100 %, but let it wrap
+    // onto its own row when the interface scale is larger and it would not fit.
+    const float combo_w = 90.0f * ui.ui_scale;
+    const float head_w = ImGui::CalcTextSize("Режим:").x + ImGui::GetStyle().ItemSpacing.x + combo_w;
+    const float panel_right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+    const float line_remaining = panel_right - ImGui::GetItemRectMax().x - ImGui::GetStyle().ItemSpacing.x;
+    if (line_remaining >= head_w) ImGui::SameLine();
+    ImGui::TextUnformatted("Режим:");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(combo_w);
+    const char * head_text = (has_raw && ui.settings.output_head == "raw") ? "raw" : "e2e";
+    ImGui::BeginDisabled(!has_raw);
+    if (ImGui::BeginCombo("##output_head", head_text)) {
+        const bool e2e_selected = !(has_raw && ui.settings.output_head == "raw");
+        if (ImGui::Selectable("e2e", e2e_selected) && ui.settings.output_head != "e2e") {
+            ui.settings.output_head = "e2e";
+            touch_settings(ui);
+        }
+        if (e2e_selected) ImGui::SetItemDefaultFocus();
+        if (has_raw) {
+            const bool raw_selected = ui.settings.output_head == "raw";
+            if (ImGui::Selectable("raw", raw_selected) && !raw_selected) {
+                ui.settings.output_head = "raw";
+                touch_settings(ui);
+            }
+            if (raw_selected) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    const bool head_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+    ImGui::EndDisabled();
+    if (head_hovered) {
+        if (!st.model_loaded) {
+            ImGui::SetTooltip(st.model_loading ? "Модель загружается…" : "Модель не загружена");
+        } else if (!has_raw) {
+            ImGui::SetTooltip("Текущая модель поддерживает только e2e");
+        } else {
+            ImGui::SetTooltip("e2e — с пунктуацией и нормализацией чисел; raw — дословный текст");
+        }
+    }
+
     if (!ui.copy_status.empty()) {
-        ImGui::SameLine();
         ImGui::TextDisabled("%s", ui.copy_status.c_str());
     }
     if (!ui.last_final.empty()) {
-        ImGui::SameLine();
         if (ImGui::SmallButton("Копировать")) {
             if (platform::clipboard_set_text(ui.last_final)) ui.copy_status = "текст скопирован";
         }

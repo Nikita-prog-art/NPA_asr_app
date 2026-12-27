@@ -21,6 +21,7 @@ struct Settings {
     bool dark_theme = true;
     int audio_device = -1;               // -1 = system default
     OutputMode output_mode = OutputMode::InsertAndClipboard;
+    std::string output_head = "e2e";     // GigaAM-v4 head: "e2e" or "raw"
     float step_sec = 1.0f;               // streaming re-encode interval
     float max_window_sec = 20.0f;        // sliding window length
     // Off by default: a window that floats above everything else never gets out

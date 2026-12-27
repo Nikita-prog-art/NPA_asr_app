@@ -71,6 +71,10 @@ public:
     bool loaded() const { return loaded_; }
     bool is_zapformer() const { return is_zap_; }
     bool has_raw_head() const { return has_raw_; }
+    // Live streaming text (snapshot/current_text) uses the selected GigaAM-v4
+    // head; finish() always fills both texts and the caller picks one.
+    void set_output_raw(bool raw) { output_raw_ = raw && has_raw_; }
+    bool output_raw() const { return output_raw_ && has_raw_; }
 
     void set_n_threads(int n);
     int n_threads() const { return cfg_.n_threads; }
@@ -124,6 +128,7 @@ private:
     Tokenizer raw_tokenizer_;
     bool is_zap_ = false;
     bool has_raw_ = false;
+    bool output_raw_ = false;
     bool loaded_ = false;
 
     // audio + mel cache (whole recording)

@@ -138,6 +138,8 @@ bool Controller::reload_model_sync(const std::string & path, std::string * err) 
     }
     recognizer_ = std::move(rec);
     settings_.model_path = path;
+    const bool has_raw = recognizer_->has_raw_head();
+    recognizer_->set_output_raw(settings_.output_head == "raw" && has_raw);
     {
         std::lock_guard<std::mutex> lk(mutex_);
         status_.model_loaded = true;
@@ -146,6 +148,7 @@ bool Controller::reload_model_sync(const std::string & path, std::string * err) 
         status_.model_path = path;
         status_.model_name = recognizer_->hp().model_name;
         status_.n_threads = settings_.n_threads;
+        status_.has_raw = has_raw;
         status_.error.clear();
     }
     log("model loaded: " + path);
@@ -168,8 +171,12 @@ void Controller::apply_settings(const Settings & s) {
     const bool hotkey_changed = s.hotkey != settings_.hotkey;
     const bool device_changed = s.audio_device != settings_.audio_device;
     const bool threads_changed = s.n_threads != settings_.n_threads;
+    const bool head_changed = s.output_head != settings_.output_head;
     settings_ = s;
     if (settings_.n_threads <= 0) settings_.n_threads = default_n_threads();
+    if (recognizer_ && head_changed) {
+        recognizer_->set_output_raw(settings_.output_head == "raw" && recognizer_->has_raw_head());
+    }
     if (recognizer_ && (threads_changed || s.step_sec != settings_.step_sec)) {
         recognizer_->set_n_threads(settings_.n_threads);
         RecognizerConfig cfg;
@@ -361,13 +368,15 @@ void Controller::worker_loop() {
                 Transcription tr;
                 std::string err;
                 const bool ok = recognizer_->finish(&tr, &err);
-                if (ok) deliver_text(tr.text);
+                const bool raw = settings_.output_head == "raw" && recognizer_->has_raw_head();
+                const std::string & out_text = raw ? tr.raw_text : tr.text;
+                if (ok) deliver_text(out_text);
                 {
                     std::lock_guard<std::mutex> lk(mutex_);
                     status_.busy = false;
                     if (ok) {
-                        status_.final_text = tr.text;
-                        status_.committed = tr.text;
+                        status_.final_text = out_text;
+                        status_.committed = out_text;
                         status_.provisional.clear();
                         status_.last_infer_ms = tr.infer_ms;
                         status_.last_total_ms = now_ms() - t0;

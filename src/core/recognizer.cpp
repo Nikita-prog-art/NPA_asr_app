@@ -304,14 +304,28 @@ std::string Recognizer::decode_tokens(const std::vector<TokFrame> & t) const {
 }
 
 void Recognizer::snapshot(std::string * committed, std::string * provisional) const {
-    if (committed) *committed = decode_tokens(committed_);
-    if (provisional) {
-        std::vector<TokFrame> rest;
-        if (hypothesis_.size() > committed_.size()) {
-            rest.assign(hypothesis_.begin() + static_cast<long>(committed_.size()), hypothesis_.end());
-        }
-        *provisional = decode_tokens(rest);
+    const bool raw = output_raw_ && has_raw_;
+    const std::vector<TokFrame> & c = raw ? raw_committed_ : committed_;
+    const std::vector<TokFrame> & h = raw ? raw_hypothesis_ : hypothesis_;
+    const Tokenizer & tok = raw ? raw_tokenizer_ : tokenizer_;
+    const std::string committed_text = decode_tokens(tok, c);
+    if (committed) *committed = committed_text;
+    if (!provisional) return;
+    if (h.size() <= c.size()) {
+        provisional->clear();
+        return;
     }
+    // Decode the whole hypothesis and cut off the committed prefix.  Decoding
+    // the tail separately would drop the "▁" space that SentencePiece keeps at
+    // the start of the first uncommitted piece, gluing the two halves together.
+    const std::string full = decode_tokens(tok, h);
+    if (full.size() >= committed_text.size() &&
+        full.compare(0, committed_text.size(), committed_text) == 0) {
+        *provisional = full.substr(committed_text.size());
+        return;
+    }
+    std::vector<TokFrame> rest(h.begin() + static_cast<long>(c.size()), h.end());
+    *provisional = decode_tokens(tok, rest);
 }
 
 std::string Recognizer::current_text() const {

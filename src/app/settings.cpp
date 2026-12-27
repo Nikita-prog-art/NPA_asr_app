@@ -39,6 +39,8 @@ Settings Settings::load() {
         s.dark_theme = j.value("dark_theme", s.dark_theme);
         s.audio_device = j.value("audio_device", s.audio_device);
         s.output_mode = output_mode_from_name(j.value("output_mode", std::string("insert+clipboard")));
+        s.output_head = j.value("output_head", std::string("e2e"));
+        if (s.output_head != "raw") s.output_head = "e2e";
         s.step_sec = j.value("step_sec", s.step_sec);
         s.max_window_sec = j.value("max_window_sec", s.max_window_sec);
         s.ui_scale = j.value("ui_scale", s.ui_scale);
@@ -65,6 +67,7 @@ bool Settings::save(std::string * err) const {
         j["dark_theme"] = dark_theme;
         j["audio_device"] = audio_device;
         j["output_mode"] = output_mode_name(output_mode);
+        j["output_head"] = output_head == "raw" ? "raw" : "e2e";
         j["step_sec"] = step_sec;
         j["max_window_sec"] = max_window_sec;
         j["always_on_top"] = always_on_top;
