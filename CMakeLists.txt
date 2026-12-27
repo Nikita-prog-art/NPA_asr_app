@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(npa_asr_app LANGUAGES C CXX)
 
-set(ASR_VERSION "0.1.0" CACHE STRING "application version")
+set(ASR_VERSION "0.2.0" CACHE STRING "application version")
 
 # ---------------------------------------------------------------- build id
 # The source revision embedded in the binary (src/app/build_info.cpp).  The
