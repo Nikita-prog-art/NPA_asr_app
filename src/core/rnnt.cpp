@@ -7,6 +7,10 @@
 namespace asr {
 
 bool RnntDecoder::init(const Model & model, std::string * err) {
+    return init(model, std::string(), err);
+}
+
+bool RnntDecoder::init(const Model & model, const std::string & prefix, std::string * err) {
     const HParams & hp = model.hp();
     hidden_ = hp.dec_pred_hidden;
     classes_ = hp.dec_num_classes;
@@ -25,8 +29,9 @@ bool RnntDecoder::init(const Model & model, std::string * err) {
         {"joint.out.weight", &out_w_},   {"joint.out.bias", &out_b_},
     };
     for (const auto & r : reqs) {
-        if (!model.read_f32(r.name, *r.dst)) {
-            if (err) *err = std::string("missing tensor: ") + r.name;
+        const std::string name = prefix + r.name;
+        if (!model.read_f32(name, *r.dst)) {
+            if (err) *err = "missing tensor: " + name;
             return false;
         }
     }

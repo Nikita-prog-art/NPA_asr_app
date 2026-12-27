@@ -1,18 +1,25 @@
-name: Convert GigaAM-v3 e2e_rnnt to GGUF
+name: Convert GigaAM to GGUF
 
-# One-off job: downloads the PyTorch checkpoint from Hugging Face, converts it to
+# One-off job: downloads a PyTorch checkpoint from Hugging Face, converts it to
 # GGUF in several quantization levels and publishes them as release assets,
 # together with models/manifest.json which the application reads to offer
 # downloads.  The manifest is also committed back to the repository.
 #
-# It only ever needs to run once (or again if the upstream checkpoint changes or
-# a new quantization level is wanted): start it manually from the Actions tab.
-# It is deliberately not triggered by a push, so a normal commit can never kick
-# off a 500 MB model conversion.
+# It only ever needs to run once per model (or again if the upstream checkpoint
+# changes or a new quantization level is wanted): start it manually from the
+# Actions tab.  It is deliberately not triggered by a push, so a normal commit
+# can never kick off a 500 MB model conversion.
 
 on:
   workflow_dispatch:
     inputs:
+      family:
+        description: 'Model family to convert'
+        type: choice
+        default: 'v3'
+        options:
+          - v3
+          - v4
       quants:
         description: 'Quantizations to build (space separated)'
         default: 'f16 q8_0 q5_0 q4_0'
@@ -22,9 +29,9 @@ on:
         default: 'q4_0'
         required: true
       release_tag:
-        description: 'Release tag the assets are published to'
-        default: 'models-v3-e2e_rnnt'
-        required: true
+        description: 'Release tag the assets are published to (default: models-v3-e2e_rnnt / models-v4-rnnt)'
+        default: ''
+        required: false
 
 permissions:
   contents: write
@@ -32,7 +39,7 @@ permissions:
 jobs:
   convert:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -46,9 +53,21 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           # gguf-py is pinned: its API for quantized tensors (add_tensor with
           # raw_dtype and the byte-shaped tensor) is what the converter targets.
-          pip install gguf==0.19.0 numpy sentencepiece
+          pip install gguf==0.19.0 numpy sentencepiece safetensors
 
-      - name: Download the Hugging Face checkpoint (revision e2e_rnnt)
+      - name: Resolve release tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+          FAMILY: ${{ github.event.inputs.family || 'v3' }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then tag="$INPUT_TAG"
+          elif [ "$FAMILY" = "v4" ]; then tag="models-v4-rnnt"
+          else tag="models-v3-e2e_rnnt"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Download the GigaAM-v3 checkpoint (revision e2e_rnnt)
+        if: github.event.inputs.family != 'v4'
         run: |
           set -euo pipefail
           mkdir -p models/hf/gigaam-v3-e2e_rnnt
@@ -59,27 +78,55 @@ jobs:
           curl -fL --retry 5 --retry-delay 3 -o pytorch_model.bin  "$B/pytorch_model.bin"
           ls -la
 
+      - name: Download the GigaAM-v4 checkpoint (revision rnnt)
+        if: github.event.inputs.family == 'v4'
+        run: |
+          set -euo pipefail
+          mkdir -p models/hf/gigaam-v4-rnnt
+          cd models/hf/gigaam-v4-rnnt
+          B=https://huggingface.co/ai-sage/GigaAM-v4/resolve/rnnt
+          curl -fL --retry 5 --retry-delay 3 -o config.json            "$B/config.json"
+          curl -fL --retry 5 --retry-delay 3 -o e2e_tokenizer.model    "$B/e2e_tokenizer.model"
+          curl -fL --retry 5 --retry-delay 3 -o raw_tokenizer.model    "$B/raw_tokenizer.model"
+          curl -fL --retry 5 --retry-delay 3 -o model.safetensors      "$B/model.safetensors"
+          ls -la
+
       - name: Convert to GGUF
         env:
-          TAG: ${{ github.event.inputs.release_tag || github.ref_name }}
+          FAMILY: ${{ github.event.inputs.family || 'v3' }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          RECOMMEND: ${{ github.event.inputs.recommend || 'q4_0' }}
+          QUANTS: ${{ github.event.inputs.quants || 'f16 q8_0 q5_0 q4_0' }}
         run: |
           set -euo pipefail
           BASE="https://github.com/${{ github.repository }}/releases/download/${TAG}"
-          RECOMMEND="${{ github.event.inputs.recommend || 'q4_0' }}"
-          rm -f models/manifest.json
-          for q in ${{ github.event.inputs.quants || 'f16 q8_0 q5_0 q4_0' }}; do
+          if [ "$FAMILY" = "v4" ]; then
+            DIR=models/hf/gigaam-v4-rnnt
+            NAME=gigaam-v4-rnnt
+          else
+            DIR=models/hf/gigaam-v3-e2e_rnnt
+            NAME=gigaam-v3-e2e_rnnt
+          fi
+          for q in $QUANTS; do
             REC=""
             if [ "$q" = "$RECOMMEND" ]; then REC="--recommend"; fi
             python tools/convert_gigaam_to_gguf.py \
-              --model-dir models/hf/gigaam-v3-e2e_rnnt \
-              --out "models/gguf/gigaam-v3-e2e_rnnt-${q}.gguf" \
+              --model-dir "$DIR" \
+              --out "models/gguf/${NAME}-${q}.gguf" \
               --quant "${q}" \
               --manifest models/manifest.json \
               --release-base "${BASE}" $REC
           done
-          # the mark has to end up on exactly one quantization
-          test "$(grep -c '"recommended": true' models/manifest.json)" = "1"
-          grep -B4 '"recommended": true' models/manifest.json
+          # The mark has to end up on exactly one quantization per model
+          # (other models in the catalogue keep theirs).
+          python - <<'PY'
+          import json
+          m = json.load(open("models/manifest.json"))
+          for e in m["models"]:
+              n = sum(1 for f in e["files"] if f.get("recommended"))
+              if e["files"] and n != 1:
+                  raise SystemExit(f"{e['id']}: {n} recommended files (expected 1)")
+          PY
           echo '--- manifest ---'
           cat models/manifest.json
           ls -la models/gguf
@@ -87,21 +134,32 @@ jobs:
       - name: Publish the release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.inputs.release_tag || github.ref_name }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          FAMILY: ${{ github.event.inputs.family || 'v3' }}
         run: |
           set -euo pipefail
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" \
-            --title "GigaAM-v3 e2e_rnnt GGUF models" \
-            --notes "Pre-converted GGUF weights for ai-sage/GigaAM-v3 (revision \`e2e_rnnt\`).
+          if [ "$FAMILY" = "v4" ]; then
+            TITLE="GigaAM-v4 rnnt GGUF models"
+            NOTES="Pre-converted GGUF weights for ai-sage/GigaAM-v4 (revision \`rnnt\`).
+          Two RNN-T heads (e2e and raw) share the Zapformer encoder; both tokenizers
+          are embedded in the files.  The application downloads the quantization you
+          pick from this release.  Generated by .github/workflows/convert-model.yml."
+          else
+            TITLE="GigaAM-v3 e2e_rnnt GGUF models"
+            NOTES="Pre-converted GGUF weights for ai-sage/GigaAM-v3 (revision \`e2e_rnnt\`).
           The application downloads the quantization you pick from this release.
           Generated by .github/workflows/convert-model.yml."
+          fi
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" \
+            --title "$TITLE" --notes "$NOTES"
           gh release upload "$TAG" models/gguf/*.gguf models/manifest.json --clobber
 
       - name: Commit the manifest so the app finds it on the main branch
         run: |
           set -euo pipefail
+          python tools/make_manifest_header.py
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add models/manifest.json
+          git add models/manifest.json src/net/manifest_builtin_data.h
           git commit -m "models: update GGUF manifest [skip ci]" || echo "nothing to commit"
           git push || echo "push skipped"

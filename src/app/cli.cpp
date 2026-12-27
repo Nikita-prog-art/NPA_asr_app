@@ -28,7 +28,7 @@ namespace {
 
 void usage() {
     std::printf(
-        "npa_asr %s - GigaAM-v3 e2e_rnnt speech recognition on ggml\n"
+        "npa_asr %s - GigaAM-v3/v4 speech recognition on ggml\n"
         "\n"
         "usage:\n"
         "  npa_asr                          launch the GUI\n"
@@ -38,7 +38,7 @@ void usage() {
         "  npa_asr -m MODEL.gguf --mic      headless push-to-talk (hotkey)\n"
         "  npa_asr --list-devices           list capture devices\n"
         "  npa_asr --list-models            list local .gguf models\n"
-        "  npa_asr --download ID --quant Q  download a published model (default: recommended)\n"
+        "  npa_asr --download ID --quant Q  download a published model (ID: gigaam-v3-e2e_rnnt, gigaam-v4-rnnt, or v3/v4)\n"
         "  npa_asr -m MODEL.gguf --record 5   record 5 s from the microphone and transcribe\n"
         "  npa_asr --manifest               show the model catalogue\n"
         "  npa_asr --info                   backend / CPU information\n"
@@ -54,6 +54,7 @@ void usage() {
         "      --record SEC     record SEC seconds from the microphone\n"
         "      --save-wav PATH  write the recorded audio to a wav file\n"
         "      --dump-tokens    print token ids\n"
+        "      --head e2e|raw   GigaAM-v4 output head (default: e2e; raw is only printed to stdout)\n"
         "      --install        установить копию приложения в профиль и включить автозапуск\n"
         "      --install-only   установить копию приложения без автозапуска\n"
         "      --uninstall      удалить автозапуск и установленные файлы\n"
@@ -65,6 +66,7 @@ void usage() {
 
 struct Args {
     std::string model, input, download, quant, models_dir;
+    std::string head = "e2e";
     int threads = 0;
     float step = 1.0f, window = 20.0f;
     bool stream = false, mic = false, dump_tokens = false;
@@ -92,6 +94,15 @@ bool parse_args(const std::vector<std::string> & args, Args * a) {
         else if (s == "--models-dir") { if (!next(&a->models_dir)) return false; }
         else if (s == "--download") { if (!next(&a->download)) return false; }
         else if (s == "--quant") { if (!next(&a->quant)) return false; }
+        else if (s == "--head") {
+            std::string v;
+            if (!next(&v)) return false;
+            if (v != "e2e" && v != "raw") {
+                std::fprintf(stderr, "--head: ожидается e2e или raw\n");
+                return false;
+            }
+            a->head = v;
+        }
         else if (s == "--stream") a->stream = true;
         else if (s == "--mic") a->mic = true;
         else if (s == "--dump-tokens") a->dump_tokens = true;
@@ -185,7 +196,9 @@ int cmd_download(const Args & a) {
         std::fprintf(stderr, "manifest unavailable: %s\n", err.c_str());
         return 1;
     }
-    const std::string id = a.download.empty() ? "gigaam-v3-e2e_rnnt" : a.download;
+    std::string id = a.download.empty() ? "gigaam-v3-e2e_rnnt" : a.download;
+    if (id == "v3") id = "gigaam-v3-e2e_rnnt";
+    else if (id == "v4") id = "gigaam-v4-rnnt";
     const asr::net::ModelEntry * e = m.model(id);
     if (!e) {
         std::fprintf(stderr, "unknown model id: %s\n", id.c_str());
@@ -236,6 +249,16 @@ int cmd_download(const Args & a) {
     return 0;
 }
 
+// GigaAM-v4 has two heads sharing the encoder: "e2e" (formatted text) and
+// "raw" (verbatim).  The model used to be printed/injected in e2e form; --head
+// selects the other one for the CLI.
+bool want_raw_output(const Args & a, const Recognizer & rec) {
+    if (a.head != "raw") return false;
+    if (rec.has_raw_head()) return true;
+    std::fprintf(stderr, "note: %s has no raw head, using e2e\n", rec.hp().model_name.c_str());
+    return false;
+}
+
 int cmd_transcribe(const Args & a) {
     std::vector<float> pcm;
     std::string err;
@@ -253,18 +276,19 @@ int cmd_transcribe(const Args & a) {
         std::fprintf(stderr, "model: %s\n", err.c_str());
         return 1;
     }
+    const bool raw = want_raw_output(a, rec);
     if (!a.stream) {
         Transcription tr;
         if (!rec.transcribe(pcm.data(), static_cast<int>(pcm.size()), &tr, &err)) {
             std::fprintf(stderr, "%s\n", err.c_str());
             return 1;
         }
-        std::printf("%s\n", tr.text.c_str());
+        std::printf("%s\n", (raw ? tr.raw_text : tr.text).c_str());
         std::fprintf(stderr, "[%.2fs audio, %.0f ms, %.1fx realtime, %d threads]\n", tr.audio_sec,
                      tr.infer_ms, tr.audio_sec * 1000.0 / std::max(tr.infer_ms, 0.001), rec.n_threads());
         if (a.dump_tokens) {
             std::fprintf(stderr, "tokens:");
-            for (int t : tr.tokens) std::fprintf(stderr, " %d", t);
+            for (int t : (raw ? tr.raw_tokens : tr.tokens)) std::fprintf(stderr, " %d", t);
             std::fprintf(stderr, "\n");
         }
         return 0;
@@ -281,7 +305,7 @@ int cmd_transcribe(const Args & a) {
         std::fprintf(stderr, "%s\n", err.c_str());
         return 1;
     }
-    std::printf("%s\n", tr.text.c_str());
+    std::printf("%s\n", (raw ? tr.raw_text : tr.text).c_str());
     std::fprintf(stderr, "[streamed, %.0f ms final pass, %d windows]\n", tr.infer_ms, tr.n_windows);
     return 0;
 }
@@ -453,7 +477,8 @@ int cmd_record(const Args & a) {
         std::fprintf(stderr, "%s\n", err.c_str());
         return 1;
     }
-    std::printf("%s\n", tr.text.c_str());
+    const bool raw = want_raw_output(a, rec);
+    std::printf("%s\n", (raw ? tr.raw_text : tr.text).c_str());
     std::fprintf(stderr, "[%.2f s audio, %.0f ms final pass, %d windows]\n", tr.audio_sec, tr.infer_ms,
                  tr.n_windows);
     return 0;

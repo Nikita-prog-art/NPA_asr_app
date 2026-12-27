@@ -18,6 +18,9 @@ public:
     RnntDecoder() = default;
 
     bool init(const Model & model, std::string * err);
+    // GigaAM-v4 keeps two heads: prefix is e.g. "head.e2e." / "head.raw.".
+    // GigaAM-v3 uses the empty prefix and the unprefixed "dec.*" / "joint.*".
+    bool init(const Model & model, const std::string & prefix, std::string * err);
 
     // Clears the prediction-network state (as if decoding started from scratch).
     void reset();

@@ -1,6 +1,7 @@
 #include "core/model.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 
@@ -47,6 +48,19 @@ bool kv_bool(const gguf_context * g, const char * key, bool def = false) {
     if (id < 0) return def;
     if (gguf_get_kv_type(g, id) == GGUF_TYPE_BOOL) return gguf_get_val_bool(g, id);
     return def;
+}
+
+std::vector<std::string> split_csv(const std::string & s) {
+    std::vector<std::string> out;
+    size_t i = 0;
+    while (i <= s.size()) {
+        const size_t j = s.find(',', i);
+        const size_t end = j == std::string::npos ? s.size() : j;
+        out.emplace_back(s.substr(i, end - i));
+        if (j == std::string::npos) break;
+        i = j + 1;
+    }
+    return out;
 }
 
 }  // namespace
@@ -109,6 +123,8 @@ bool Model::load(const std::string & path, std::string * err) {
     }
 
     hp_.model_name = kv_str(g, "gigaam.model_name", "gigaam");
+    hp_.arch       = kv_str(g, "gigaam.arch", "conformer");
+    hp_.head_names = split_csv(kv_str(g, "gigaam.heads", "e2e"));
     hp_.sample_rate = static_cast<int>(kv_int(g, "gigaam.sample_rate", 16000));
     hp_.n_mels      = static_cast<int>(kv_int(g, "gigaam.n_mels", 64));
     hp_.n_fft       = static_cast<int>(kv_int(g, "gigaam.n_fft", 320));
@@ -138,6 +154,42 @@ bool Model::load(const std::string & path, std::string * err) {
         const int64_t n = gguf_get_arr_n(g, vocab_id);
         hp_.vocab.reserve(n);
         for (int64_t i = 0; i < n; ++i) hp_.vocab.emplace_back(gguf_get_arr_str(g, vocab_id, i));
+    }
+    const int64_t raw_vocab_id = gguf_find_key(g, "tokenizer.ggml.raw_tokens");
+    if (raw_vocab_id >= 0 && gguf_get_kv_type(g, raw_vocab_id) == GGUF_TYPE_ARRAY) {
+        const int64_t n = gguf_get_arr_n(g, raw_vocab_id);
+        hp_.vocab_raw.reserve(n);
+        for (int64_t i = 0; i < n; ++i) hp_.vocab_raw.emplace_back(gguf_get_arr_str(g, raw_vocab_id, i));
+    }
+
+    // ---- GigaAM-v4 Zapformer metadata
+    hp_.zap_embed_dim = static_cast<int>(kv_int(g, "gigaam.encoder.embed_dim", hp_.zap_embed_dim));
+    const std::vector<std::string> fch =
+        split_csv(kv_str(g, "gigaam.encoder.frontend_channels", "16,32,64"));
+    if (fch.size() == 3) {
+        for (int i = 0; i < 3; ++i) hp_.zap_frontend_channels[i] = std::atoi(fch[static_cast<size_t>(i)].c_str());
+    }
+    hp_.zap_in_channels = static_cast<int>(kv_int(g, "gigaam.encoder.in_channels", hp_.zap_in_channels));
+    hp_.zap_causal_frontend = kv_bool(g, "gigaam.encoder.causal_frontend", hp_.zap_causal_frontend);
+    hp_.zap_max_seq_len = static_cast<int>(kv_int(g, "gigaam.encoder.max_seq_len", hp_.zap_max_seq_len));
+    hp_.zap_rope_base = kv_f32(g, "gigaam.encoder.rope_base", hp_.zap_rope_base);
+    hp_.zap_rms_eps = kv_f32(g, "gigaam.encoder.rms_eps", hp_.zap_rms_eps);
+    hp_.zap_layer_blend = kv_f32(g, "gigaam.encoder.layer_blend", hp_.zap_layer_blend);
+    hp_.zap_activation = kv_str(g, "gigaam.encoder.activation", hp_.zap_activation);
+
+    const int n_stacks = static_cast<int>(kv_int(g, "gigaam.encoder.n_stacks", 0));
+    hp_.zap_stacks.resize(static_cast<size_t>(n_stacks));
+    for (int i = 0; i < n_stacks; ++i) {
+        const std::string p = "gigaam.encoder.stack." + std::to_string(i) + ".";
+        HParams::ZapStack & z = hp_.zap_stacks[static_cast<size_t>(i)];
+        z.downsampling_factor = static_cast<int>(kv_int(g, (p + "downsampling_factor").c_str(), 1));
+        z.dim = static_cast<int>(kv_int(g, (p + "dim").c_str(), 0));
+        z.n_layers = static_cast<int>(kv_int(g, (p + "n_layers").c_str(), 0));
+        z.n_heads = static_cast<int>(kv_int(g, (p + "n_heads").c_str(), 0));
+        z.q_head_dim = static_cast<int>(kv_int(g, (p + "q_head_dim").c_str(), 0));
+        z.v_head_dim = static_cast<int>(kv_int(g, (p + "v_head_dim").c_str(), 0));
+        z.ff_multiple = static_cast<int>(kv_int(g, (p + "ff_multiple").c_str(), 4));
+        z.conv_kernel = static_cast<int>(kv_int(g, (p + "conv_kernel").c_str(), 0));
     }
 
     const int64_t n_tensors = gguf_get_n_tensors(g);

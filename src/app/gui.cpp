@@ -1461,7 +1461,7 @@ void draw_about_tab(GuiState & ui) {
     ImGui::SeparatorText("NPA ASR");
     ImGui::Text("Версия: %s   ·   сборка %s", ASR_VERSION, build_id());
     ImGui::TextWrapped(
-        "Офлайн-распознавание русской речи (GigaAM-v3 e2e_rnct на ggml): "
+        "Офлайн-распознавание русской речи (GigaAM-v3 и GigaAM-v4 на ggml): "
         "push-to-talk, потоковое распознавание и вставка текста в активное окно.");
 
     ImGui::SeparatorText("Система");
@@ -1478,10 +1478,14 @@ void draw_about_tab(GuiState & ui) {
     if (ImGui::Button("Открыть страницу GigaAM-v3")) {
         platform::open_in_browser("https://huggingface.co/ai-sage/GigaAM-v3");
     }
+    ImGui::SameLine();
+    if (ImGui::Button("Открыть страницу GigaAM-v4")) {
+        platform::open_in_browser("https://huggingface.co/ai-sage/GigaAM-v4");
+    }
     ImGui::TextWrapped(
-        "Лицензия: MIT. Приложение распространяется по лицензии MIT; модель GigaAM-v3 "
-        "опубликована ai-sage на Hugging Face под собственной лицензией — проверьте её "
-        "перед коммерческим использованием.");
+        "Лицензия: MIT. Приложение распространяется по лицензии MIT; модели GigaAM-v3 и "
+        "GigaAM-v4 опубликованы ai-sage на Hugging Face под собственной лицензией — "
+        "проверьте её перед коммерческим использованием.");
 }
 
 // ------------------------------------------------------------------ frame

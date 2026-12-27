@@ -38,6 +38,44 @@
           "recommended": true
         }
       ]
+    },
+    {
+      "id": "gigaam-v4-rnnt",
+      "name": "GigaAM-v4 rnnt",
+      "repo": "https://huggingface.co/ai-sage/GigaAM-v4",
+      "revision": "rnnt",
+      "license": "MIT",
+      "files": [
+        {
+          "quant": "f16",
+          "url": "https://github.com/Nikita-prog-art/NPA_asr_app/releases/download/models-v4-rnnt/gigaam-v4-rnnt-f16.gguf",
+          "size": 491291264,
+          "sha256": "32bb63d52382bf6fc471760b3fb7b0bc9560421d57fefc85d96452b3e42118b7",
+          "params": 238166813
+        },
+        {
+          "quant": "q8_0",
+          "url": "https://github.com/Nikita-prog-art/NPA_asr_app/releases/download/models-v4-rnnt/gigaam-v4-rnnt-q8_0.gguf",
+          "size": 275022464,
+          "sha256": "41ff3cf4f85d01768dee5969463fe30ef439fa3302cabf9daff5eafc8964ccd8",
+          "params": 238166813
+        },
+        {
+          "quant": "q5_0",
+          "url": "https://github.com/Nikita-prog-art/NPA_asr_app/releases/download/models-v4-rnnt/gigaam-v4-rnnt-q5_0.gguf",
+          "size": 188514944,
+          "sha256": "2e7e2ede996ab7d6af52ea2e24572713d0e4af52ceecfa67c05802ee76bebc3c",
+          "params": 238166813
+        },
+        {
+          "quant": "q4_0",
+          "url": "https://github.com/Nikita-prog-art/NPA_asr_app/releases/download/models-v4-rnnt/gigaam-v4-rnnt-q4_0.gguf",
+          "size": 159679104,
+          "sha256": "e81b5a87b7573467241649e0e34997d48372e47441ffc4600bae8415c2f09efa",
+          "params": 238166813,
+          "recommended": true
+        }
+      ]
     }
   ]
 }

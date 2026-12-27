@@ -12,6 +12,7 @@
 #include "core/recognizer.h"
 #include "core/mel.h"
 #include "core/model.h"
+#include "core/zapformer.h"
 #include "golden.h"
 
 using namespace asr;
@@ -147,8 +148,15 @@ static int test_enc(const std::string & model_path, const std::string & gold_pat
     }
     if (threads > 0) model.set_n_threads(threads);
 
+    const bool zap = model.hp().arch == "zapformer";
     Encoder enc;
-    if (!enc.init(model, &err)) {
+    ZapformerEncoder zenc;
+    if (zap) {
+        if (!zenc.init(model, &err)) {
+            std::fprintf(stderr, "zapformer init: %s\n", err.c_str());
+            return 1;
+        }
+    } else if (!enc.init(model, &err)) {
         std::fprintf(stderr, "encoder init: %s\n", err.c_str());
         return 1;
     }
@@ -170,8 +178,10 @@ static int test_enc(const std::string & model_path, const std::string & gold_pat
     std::vector<std::pair<std::string, std::vector<float>>> dumps;
     std::vector<float> out;
     int T = 0;
-    const bool want_dumps = g.has("layer0");
-    if (!enc.run(mel.data(), gT, out, &T, &err, want_dumps ? &dumps : nullptr)) {
+    const bool want_dumps = g.has("layer0") || g.has("frontend");
+    const bool ran = zap ? zenc.run(mel.data(), gT, out, &T, &err, want_dumps ? &dumps : nullptr)
+                         : enc.run(mel.data(), gT, out, &T, &err, want_dumps ? &dumps : nullptr);
+    if (!ran) {
         std::fprintf(stderr, "encoder run: %s\n", err.c_str());
         return 1;
     }
@@ -397,6 +407,22 @@ static int test_run(const std::string & model_path, const std::string & gold_pat
         std::printf("\n");
         rc = 1;
     }
+    if (const auto * graw = g.get("tokens_raw")) {
+        const int64_t * want_raw = graw->as_i64();
+        const size_t nw_raw = graw->numel();
+        const bool raw_ok = off.raw_tokens.size() == nw_raw &&
+                            std::equal(off.raw_tokens.begin(), off.raw_tokens.end(), want_raw);
+        std::printf("raw     : got %zu, want %zu -> %s\n", off.raw_tokens.size(), nw_raw,
+                    raw_ok ? "IDENTICAL" : "DIFFERENT");
+        if (!raw_ok) {
+            std::printf("  got : ");
+            for (size_t i = 0; i < off.raw_tokens.size() && i < 40; ++i) std::printf("%d ", off.raw_tokens[i]);
+            std::printf("\n  want: ");
+            for (size_t i = 0; i < nw_raw && i < 40; ++i) std::printf("%lld ", (long long) want_raw[i]);
+            std::printf("\n");
+            rc = 1;
+        }
+    }
 
     // streaming: feed 100 ms chunks like the microphone would
     RecognizerConfig scfg = cfg;
@@ -566,12 +592,21 @@ static int test_bench(const std::string & model_path, const std::string & wav_pa
         const double mel_ms = std::chrono::duration<double, std::milli>(t1 - t0).count() / iters;
 
         Encoder enc;
-        if (!enc.init(model, &err)) return 1;
-        enc.set_n_threads(cfg.n_threads);
+        ZapformerEncoder zenc;
+        if (model.hp().arch == "zapformer") {
+            if (!zenc.init(model, &err)) return 1;
+            zenc.set_n_threads(cfg.n_threads);
+        } else {
+            if (!enc.init(model, &err)) return 1;
+            enc.set_n_threads(cfg.n_threads);
+        }
         std::vector<float> eout;
         int eT = 0;
         t0 = std::chrono::steady_clock::now();
-        for (int i = 0; i < iters; ++i) enc.run(mout.data(), mframes, eout, &eT, &err);
+        for (int i = 0; i < iters; ++i) {
+            if (model.hp().arch == "zapformer") zenc.run(mout.data(), mframes, eout, &eT, &err);
+            else enc.run(mout.data(), mframes, eout, &eT, &err);
+        }
         t1 = std::chrono::steady_clock::now();
         const double enc_ms = std::chrono::duration<double, std::milli>(t1 - t0).count() / iters;
 

@@ -39,6 +39,9 @@ bool Recognizer::init(const RecognizerConfig & cfg, std::string * err) {
     model_.set_n_threads(cfg_.n_threads);
 
     const HParams & hp = model_.hp();
+    is_zap_ = hp.arch == "zapformer";
+    has_raw_ = is_zap_ && !hp.vocab_raw.empty() &&
+               std::find(hp.head_names.begin(), hp.head_names.end(), "raw") != hp.head_names.end();
     const float * fb = model_.f32("mel.fb");
     const float * win = model_.f32("mel.window");
     if (!fb || !win) {
@@ -53,9 +56,21 @@ bool Recognizer::init(const RecognizerConfig & cfg, std::string * err) {
     mc.hop_length = hp.hop_length;
     mc.center = hp.center;
     if (!mel_.init(mc, fb, win, err)) return false;
-    if (!encoder_.init(model_, err)) return false;
-    if (!rnnt_.init(model_, err)) return false;
+
+    if (is_zap_) {
+        if (!zap_.init(model_, err)) return false;
+        std::string primary = hp.head_names.empty() ? "e2e" : hp.head_names[0];
+        for (const std::string & name : hp.head_names) {
+            if (name == "e2e") primary = name;
+        }
+        if (!rnnt_.init(model_, "head." + primary + ".", err)) return false;
+        if (has_raw_ && !rnnt_raw_.init(model_, "head.raw.", err)) return false;
+    } else {
+        if (!encoder_.init(model_, err)) return false;
+        if (!rnnt_.init(model_, err)) return false;
+    }
     tokenizer_ = Tokenizer(hp.vocab);
+    if (has_raw_) raw_tokenizer_ = Tokenizer(hp.vocab_raw);
     loaded_ = true;
     return true;
 }
@@ -84,28 +99,51 @@ void Recognizer::update_mel() {
 
 // ---------------------------------------------------------------- one window
 
-bool Recognizer::run_window(int f0, int f1, std::vector<int> * tokens, std::vector<int> * frames,
-                            double * ms, std::string * err) {
+bool Recognizer::encode_window(int f0, int f1, std::vector<float> & enc, int * T_enc,
+                               std::string * err) {
     const HParams & hp = model_.hp();
     if (f1 - f0 < hp.enc_subs_kernel * 2) {
         if (err) *err = "not enough audio for the encoder";
         return false;
     }
-    const double t0 = now_ms();
-    std::vector<float> enc;
-    int T = 0;
     const float * mel_slice = mel_cache_.data() + static_cast<size_t>(f0) * hp.n_mels;
-    if (!encoder_.run(mel_slice, f1 - f0, enc, &T, err)) return false;
+    int T = 0;
+    const bool ok = is_zap_ ? zap_.run(mel_slice, f1 - f0, enc, &T, err)
+                            : encoder_.run(mel_slice, f1 - f0, enc, &T, err);
+    if (!ok) return false;
+    if (T_enc) *T_enc = T;
+    return true;
+}
 
-    rnnt_.reset();
-    tokens->clear();
+void Recognizer::decode_head(RnntDecoder & rnnt, const std::vector<float> & enc, int T_enc, int f0,
+                             std::vector<int> & tokens, std::vector<int> * frames) {
+    const HParams & hp = model_.hp();
+    rnnt.reset();
+    tokens.clear();
     std::vector<int> local_frames;
-    rnnt_.decode_frames(enc.data(), hp.enc_d_model, T, 0, T, *tokens, &local_frames);
+    rnnt.decode_frames(enc.data(), hp.enc_d_model, T_enc, 0, T_enc, tokens, &local_frames);
     if (frames) {
         frames->clear();
         frames->reserve(local_frames.size());
         const int factor = hp.enc_subs_factor;
         for (int t : local_frames) frames->push_back(f0 + t * factor);
+    }
+}
+
+bool Recognizer::run_window(int f0, int f1, std::vector<int> * tokens, std::vector<int> * frames,
+                            double * ms, std::string * err, std::vector<int> * raw_tokens,
+                            std::vector<int> * raw_frames) {
+    const double t0 = now_ms();
+    std::vector<float> enc;
+    int T = 0;
+    if (!encode_window(f0, f1, enc, &T, err)) return false;
+    decode_head(rnnt_, enc, T, f0, *tokens, frames);
+    if (raw_tokens) {
+        if (has_raw_) decode_head(rnnt_raw_, enc, T, f0, *raw_tokens, raw_frames);
+        else {
+            raw_tokens->clear();
+            if (raw_frames) raw_frames->clear();
+        }
     }
     if (ms) *ms = now_ms() - t0;
     return true;
@@ -126,13 +164,23 @@ bool Recognizer::transcribe(const float * pcm, int n_samples, Transcription * ou
         if (err) *err = "audio too short";
         return false;
     }
-    std::vector<int> tokens, frames;
+    std::vector<int> tokens, frames, raw_tokens, raw_frames;
     double ms = 0;
-    if (!run_window(0, mel_frames_, &tokens, &frames, &ms, err)) return false;
+    if (!run_window(0, mel_frames_, &tokens, &frames, &ms, err,
+                    has_raw_ ? &raw_tokens : nullptr, has_raw_ ? &raw_frames : nullptr)) {
+        return false;
+    }
 
     if (out) {
         out->tokens = tokens;
         out->text = tokenizer_.decode(tokens);
+        if (has_raw_) {
+            out->raw_tokens = raw_tokens;
+            out->raw_text = raw_tokenizer_.decode(raw_tokens);
+        } else {
+            out->raw_tokens.clear();
+            out->raw_text.clear();
+        }
         out->audio_sec = static_cast<double>(n_samples) / hp().sample_rate;
         out->infer_ms = ms;
         out->n_windows = 1;
@@ -151,6 +199,8 @@ void Recognizer::begin() {
     window_f0_ = 0;
     committed_.clear();
     hypothesis_.clear();
+    raw_committed_.clear();
+    raw_hypothesis_.clear();
     prev_tokens_.clear();
     n_windows_ = 0;
     last_infer_ms_ = 0.0;
@@ -181,40 +231,49 @@ void Recognizer::streaming_step(bool force) {
     const int f1 = mel_frames_;
     if (f1 - f0 < hp.enc_subs_kernel * 2) return;
 
-    std::vector<int> tokens, frames;
+    std::vector<int> tokens, frames, raw_tokens, raw_frames;
     double ms = 0;
     std::string err;
-    if (!run_window(f0, f1, &tokens, &frames, &ms, &err)) return;
+    if (!run_window(f0, f1, &tokens, &frames, &ms, &err,
+                    has_raw_ ? &raw_tokens : nullptr, has_raw_ ? &raw_frames : nullptr)) {
+        return;
+    }
     n_windows_++;
     last_infer_ms_ = ms;
     last_run_samples_ = total_samples;
-
-    // absolute mel frame per token
-    std::vector<TokFrame> cur;
-    cur.reserve(tokens.size());
-    for (size_t i = 0; i < tokens.size(); ++i) {
-        cur.push_back(TokFrame{frames[i], tokens[i]});
-    }
 
     // If the window is about to slide, everything before the new window start
     // must already be committed, otherwise it would be lost.
     const int next_f0 = std::max(0, (total_samples + static_cast<int>(cfg_.step_sec * rate) - win_samples)) / hop;
     const int guard = static_cast<int>(cfg_.commit_guard_sec * rate) / hop;
 
-    // LocalAgreement-2: commit the prefix that agrees with the previous window
-    std::vector<int> prev_vals, cur_vals;
-    for (const auto & t : hypothesis_) prev_vals.push_back(t.token);
-    for (const auto & t : cur) cur_vals.push_back(t.token);
-    size_t agree = lcp(prev_vals, cur_vals);
+    // LocalAgreement-2: commit the prefix that agrees with the previous window.
+    // Both heads are updated independently; their token frames share the mel
+    // frame grid, so the sliding-window bookkeeping is the same.
+    auto update_head = [&](const std::vector<int> & tk, const std::vector<int> & fr,
+                           std::vector<TokFrame> & committed, std::vector<TokFrame> & hypothesis) {
+        std::vector<TokFrame> cur;
+        cur.reserve(tk.size());
+        for (size_t i = 0; i < tk.size(); ++i) cur.push_back(TokFrame{fr[i], tk[i]});
 
-    // tokens that the sliding window is about to drop must be committed now
-    size_t must = 0;
-    while (must < cur.size() && cur[must].frame < next_f0 + guard) ++must;
-    const size_t commit_n = std::max(agree, must);
+        std::vector<int> prev_vals, cur_vals;
+        for (const auto & t : hypothesis) prev_vals.push_back(t.token);
+        for (const auto & t : cur) cur_vals.push_back(t.token);
+        const size_t agree = lcp(prev_vals, cur_vals);
 
-    if (commit_n > committed_.size() && commit_n <= cur.size()) {
-        committed_.assign(cur.begin(), cur.begin() + static_cast<long>(commit_n));
-    }
+        // tokens that the sliding window is about to drop must be committed now
+        size_t must = 0;
+        while (must < cur.size() && cur[must].frame < next_f0 + guard) ++must;
+        const size_t commit_n = std::max(agree, must);
+
+        if (commit_n > committed.size() && commit_n <= cur.size()) {
+            committed.assign(cur.begin(), cur.begin() + static_cast<long>(commit_n));
+        }
+        hypothesis = std::move(cur);
+    };
+    update_head(tokens, frames, committed_, hypothesis_);
+    if (has_raw_) update_head(raw_tokens, raw_frames, raw_committed_, raw_hypothesis_);
+
     // drop committed/hypothesis tokens that fall out of the next window
     if (next_f0 > window_f0_) {
         auto drop_before = [&](std::vector<TokFrame> & v) {
@@ -223,18 +282,25 @@ void Recognizer::streaming_step(bool force) {
                     v.end());
         };
         drop_before(committed_);
-        drop_before(cur);
+        drop_before(hypothesis_);
+        if (has_raw_) {
+            drop_before(raw_committed_);
+            drop_before(raw_hypothesis_);
+        }
         window_f0_ = next_f0;
     }
-    hypothesis_ = cur;
     (void) force;
 }
 
-std::string Recognizer::decode_tokens(const std::vector<TokFrame> & t) const {
+std::string Recognizer::decode_tokens(const Tokenizer & tok, const std::vector<TokFrame> & t) const {
     std::vector<int> ids;
     ids.reserve(t.size());
     for (const auto & x : t) ids.push_back(x.token);
-    return tokenizer_.decode(ids);
+    return tok.decode(ids);
+}
+
+std::string Recognizer::decode_tokens(const std::vector<TokFrame> & t) const {
+    return decode_tokens(tokenizer_, t);
 }
 
 void Recognizer::snapshot(std::string * committed, std::string * provisional) const {
@@ -273,9 +339,12 @@ bool Recognizer::finish(Transcription * out, std::string * err) {
         return false;
     }
 
-    std::vector<int> tokens, frames;
+    std::vector<int> tokens, frames, raw_tokens, raw_frames;
     double ms = 0;
-    if (!run_window(f0, f1, &tokens, &frames, &ms, err)) return false;
+    if (!run_window(f0, f1, &tokens, &frames, &ms, err,
+                    has_raw_ ? &raw_tokens : nullptr, has_raw_ ? &raw_frames : nullptr)) {
+        return false;
+    }
 
     // When the final window covers the whole recording (the usual push-to-talk
     // case) the exact full-context decode is used as is.  For very long
@@ -290,10 +359,28 @@ bool Recognizer::finish(Transcription * out, std::string * err) {
         }
         all.insert(all.end(), tokens.begin(), tokens.end());
     }
+    std::vector<int> raw_all;
+    if (has_raw_) {
+        if (f0 == 0) {
+            raw_all = raw_tokens;
+        } else {
+            for (const auto & t : raw_committed_) {
+                if (t.frame < f0) raw_all.push_back(t.token);
+            }
+            raw_all.insert(raw_all.end(), raw_tokens.begin(), raw_tokens.end());
+        }
+    }
 
     if (out) {
         out->tokens = all;
         out->text = tokenizer_.decode(all);
+        if (has_raw_) {
+            out->raw_tokens = raw_all;
+            out->raw_text = raw_tokenizer_.decode(raw_all);
+        } else {
+            out->raw_tokens.clear();
+            out->raw_text.clear();
+        }
         out->audio_sec = static_cast<double>(total_samples) / hp.sample_rate;
         out->infer_ms = ms;
         out->n_windows = n_windows_ + 1;

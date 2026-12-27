@@ -1,4 +1,4 @@
-// GGUF model container for GigaAM-v3 (ggml backend).
+// GGUF model container for GigaAM-v3 (Conformer) and GigaAM-v4 (Zapformer).
 #pragma once
 
 #include <cstdint>
@@ -14,6 +14,8 @@ namespace asr {
 
 struct HParams {
     std::string model_name;
+    // "conformer" (GigaAM-v3) or "zapformer" (GigaAM-v4)
+    std::string arch = "conformer";
     // front-end
     int  sample_rate = 16000;
     int  n_mels      = 64;
@@ -21,7 +23,7 @@ struct HParams {
     int  win_length  = 320;
     int  hop_length  = 160;
     bool center      = false;
-    // encoder
+    // encoder (Conformer, v3)
     int   enc_n_layers       = 16;
     int   enc_d_model        = 768;
     int   enc_n_heads        = 16;
@@ -38,8 +40,32 @@ struct HParams {
     int dec_blank_id      = 1024;
     int dec_joint_hidden  = 320;
     int dec_max_symbols   = 10;
-    // tokenizer
+    // tokenizer(s); head_names[0] uses vocab, "raw" uses vocab_raw
+    std::vector<std::string> head_names;
     std::vector<std::string> vocab;
+    std::vector<std::string> vocab_raw;
+
+    // ---- GigaAM-v4 / Zapformer encoder -----------------------------------
+    struct ZapStack {
+        int downsampling_factor = 1;
+        int dim = 0;
+        int n_layers = 0;
+        int n_heads = 0;
+        int q_head_dim = 0;
+        int v_head_dim = 0;
+        int ff_multiple = 4;
+        int conv_kernel = 0;   // 0 = no convolution module / second FFN
+    };
+    int zap_embed_dim = 768;
+    std::vector<ZapStack> zap_stacks;
+    int zap_frontend_channels[3] = {16, 32, 64};
+    int zap_in_channels = 64;
+    bool zap_causal_frontend = true;
+    int zap_max_seq_len = 10000;
+    float zap_rope_base = 10000.0f;
+    float zap_rms_eps = 1e-6f;
+    float zap_layer_blend = 0.25f;
+    std::string zap_activation = "silu";   // "silu" or "swish" (SwishR/SwishL)
 };
 
 class Model {

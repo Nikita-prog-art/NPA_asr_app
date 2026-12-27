@@ -1,6 +1,6 @@
 // log-mel front-end, numerically matching
 //   torchaudio.transforms.MelSpectrogram(...) + SpecScaler (log clamp)
-// as used by GigaAM-v3's FeatureExtractor.
+// as used by the GigaAM-v3 / GigaAM-v4 FeatureExtractor.
 //
 // Output layout is time-major: out[t * n_mels + m], ready to be handed to a
 // ggml tensor with ne = (n_mels, n_frames, 1) ... (ne0 = n_mels).
