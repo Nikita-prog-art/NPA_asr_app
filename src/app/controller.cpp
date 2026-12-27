@@ -239,10 +239,24 @@ AppStatus Controller::status() const {
 void Controller::press_ptt() {
     pending_start_.store(true);
     pending_stop_.store(false);
+    std::lock_guard<std::mutex> lk(mutex_);
+    // A second press can cancel a release the worker has not consumed yet;
+    // restore what that release already changed in the visible status.
+    if (recording_.load()) {
+        status_.recording = true;
+        status_.busy = false;
+    }
 }
 
 void Controller::release_ptt() {
     pending_stop_.store(true);
+    std::lock_guard<std::mutex> lk(mutex_);
+    // The key is up now; do not make the user wait for the worker to finish a
+    // long encoder pass before the window stops saying "Идёт запись".
+    if (recording_.load()) {
+        status_.recording = false;
+        status_.busy = true;
+    }
 }
 
 void Controller::deliver_text(const std::string & text) {
@@ -262,7 +276,6 @@ void Controller::deliver_text(const std::string & text) {
 
 void Controller::worker_loop() {
     std::vector<float> chunk(4096);
-    std::vector<float> drain;
     while (!quit_.load()) {
         if (model_load_pending_.exchange(false)) handle_model_load();
 
@@ -279,9 +292,15 @@ void Controller::worker_loop() {
             }
         }
 
-        if (pending_start_.exchange(false) && recognizer_ && !recording_.load()) {
+        // Consume the press request either way: a press that arrives while a
+        // recording is already running must not start a second session after
+        // this one finishes.
+        const bool start_requested = pending_start_.exchange(false);
+        if (!recording_.load() && start_requested && recognizer_) {
             recognizer_->begin();
-            if (!preroll_.empty()) recognizer_->feed(preroll_.data(), static_cast<int>(preroll_.size()));
+            if (!preroll_.empty()) {
+                recognizer_->feed(preroll_.data(), static_cast<int>(preroll_.size()), false);
+            }
             preroll_.clear();
             recording_.store(true);
             std::lock_guard<std::mutex> lk(mutex_);
@@ -293,9 +312,26 @@ void Controller::worker_loop() {
         }
 
         if (recording_.load()) {
-            size_t n;
-            while ((n = ring_.read(chunk.data(), chunk.size())) > 0) {
-                recognizer_->feed(chunk.data(), static_cast<int>(n));
+            // A release may already be queued: the hotkey can fire press and
+            // release before the worker gets to start (a short tap).
+            bool stop = pending_stop_.exchange(false);
+
+            // Drain the microphone queue in bounded slices and look at the
+            // release flag after each one.  The recognizer can be slower than
+            // real time (few threads, or a long sliding window), so draining
+            // "until the ring is empty" is not bounded: the old loop never
+            // came back, never saw the release, and left the window on
+            // "Идёт запись" frozen at the last second it had printed.
+            // Once the key is up we stop running intermediate encoder passes:
+            // finish() makes the exact final pass over everything appended.
+            const size_t max_per_iter = 16000;  // one second of audio
+            size_t fed = 0;
+            while (!stop && fed < max_per_iter) {
+                const size_t n = ring_.read(chunk.data(), chunk.size());
+                if (n == 0) break;
+                recognizer_->feed(chunk.data(), static_cast<int>(n), true);
+                fed += n;
+                stop = pending_stop_.exchange(false);
             }
             {
                 std::string c, p;
@@ -305,37 +341,49 @@ void Controller::worker_loop() {
                 status_.provisional = p;
                 status_.audio_sec = recognizer_->audio_seconds();
             }
-        }
 
-        if (pending_stop_.exchange(false) && recording_.load()) {
-            // drain whatever is left, then do the final pass
-            size_t n;
-            while ((n = ring_.read(chunk.data(), chunk.size())) > 0) {
-                recognizer_->feed(chunk.data(), static_cast<int>(n));
+            if (stop) {
+                // everything captured before the release, without more windowed
+                // passes, then the final pass
+                size_t n;
+                while ((n = ring_.read(chunk.data(), chunk.size())) > 0) {
+                    recognizer_->feed(chunk.data(), static_cast<int>(n), false);
+                }
+                recording_.store(false);
+                {
+                    // "Идёт запись" is over the moment the key is up; from here
+                    // it is the final pass, shown as "Обработка…".
+                    std::lock_guard<std::mutex> lk(mutex_);
+                    status_.recording = false;
+                    status_.busy = true;
+                }
+                const double t0 = now_ms();
+                Transcription tr;
+                std::string err;
+                const bool ok = recognizer_->finish(&tr, &err);
+                if (ok) deliver_text(tr.text);
+                {
+                    std::lock_guard<std::mutex> lk(mutex_);
+                    status_.busy = false;
+                    if (ok) {
+                        status_.final_text = tr.text;
+                        status_.committed = tr.text;
+                        status_.provisional.clear();
+                        status_.last_infer_ms = tr.infer_ms;
+                        status_.last_total_ms = now_ms() - t0;
+                        status_.n_windows = tr.n_windows;
+                        status_.audio_sec = tr.audio_sec;
+                    } else {
+                        status_.error = err;
+                    }
+                }
+                if (ok) {
+                    log("transcribed " + std::to_string(tr.audio_sec) + "s in " +
+                        std::to_string(static_cast<int>(tr.infer_ms)) + " ms");
+                } else {
+                    log("transcription failed: " + err);
+                }
             }
-            recording_.store(false);
-            const double t0 = now_ms();
-            Transcription tr;
-            std::string err;
-            if (recognizer_->finish(&tr, &err)) {
-                deliver_text(tr.text);
-                std::lock_guard<std::mutex> lk(mutex_);
-                status_.final_text = tr.text;
-                status_.committed = tr.text;
-                status_.provisional.clear();
-                status_.last_infer_ms = tr.infer_ms;
-                status_.last_total_ms = now_ms() - t0;
-                status_.n_windows = tr.n_windows;
-                status_.audio_sec = tr.audio_sec;
-                log("transcribed " + std::to_string(tr.audio_sec) + "s in " +
-                    std::to_string(static_cast<int>(tr.infer_ms)) + " ms");
-            } else {
-                log("transcription failed: " + err);
-                std::lock_guard<std::mutex> lk(mutex_);
-                status_.error = err;
-            }
-            std::lock_guard<std::mutex> lk(mutex_);
-            status_.recording = false;
         }
 
         std::this_thread::sleep_for(std::chrono::milliseconds(recording_.load() ? 10 : 50));

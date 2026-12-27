@@ -1,8 +1,9 @@
 // Application controller: hotkey -> microphone -> recognizer -> text output.
 //
 // Threading:
-//   * the hotkey backend calls press_ptt()/release_ptt() from its own thread and
-//     only flips atomic flags;
+//   * the hotkey backend calls press_ptt()/release_ptt() from its own thread;
+//     they flip atomic flags for the worker and update the visible recording
+//     state under mutex_ so the window reacts before the worker catches up;
 //   * the audio callback pushes samples into a lock-free ring buffer;
 //   * one worker thread drains the ring, drives the streaming recognizer, and
 //     delivers the final text;

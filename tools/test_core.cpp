@@ -427,6 +427,29 @@ static int test_run(const std::string & model_path, const std::string & gold_pat
     if (st.text != off.text) {
         std::printf("  NOTE: streaming text differs from the offline text\n");
     }
+
+    // Release path: samples drained after the key is up are appended without
+    // intermediate encoder passes (feed(..., false)); the final pass must still
+    // be exact.
+    Recognizer frec;
+    if (!frec.init(scfg, &err)) {
+        std::fprintf(stderr, "release init: %s\n", err.c_str());
+        return 1;
+    }
+    frec.begin();
+    for (int off2 = 0; off2 < n; off2 += chunk) {
+        const int m = std::min(chunk, n - off2);
+        frec.feed(wav + off2, m, false);
+    }
+    Transcription ft;
+    if (!frec.finish(&ft, &err)) {
+        std::fprintf(stderr, "release finish: %s\n", err.c_str());
+        return 1;
+    }
+    const bool release_ok = ft.text == off.text && ft.tokens == off.tokens;
+    std::printf("release : tokens %s, text %s\n", ft.tokens == off.tokens ? "IDENTICAL" : "DIFFERENT",
+                ft.text == off.text ? "IDENTICAL" : "DIFFERENT");
+    if (!release_ok) rc = 1;
     return rc;
 }
 

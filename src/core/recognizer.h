@@ -70,7 +70,10 @@ public:
     // ---------------- streaming (push-to-talk)
     void begin();
     // Appends audio; may run the encoder.  Cheap when nothing is due.
-    void feed(const float * pcm, int n_samples);
+    // allow_step=false only appends the samples: used when draining what the
+    // microphone produced before the key was released, so the release does not
+    // wait for another sliding-window pass; finish() encodes the tail anyway.
+    void feed(const float * pcm, int n_samples, bool allow_step = true);
     // Current text: committed (stable) and provisional (may still change).
     void snapshot(std::string * committed, std::string * provisional) const;
     // Final pass over everything recorded; returns the exact transcription.

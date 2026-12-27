@@ -157,10 +157,11 @@ void Recognizer::begin() {
     recording_ = true;
 }
 
-void Recognizer::feed(const float * pcm, int n_samples) {
+void Recognizer::feed(const float * pcm, int n_samples, bool allow_step) {
     if (!recording_ || n_samples <= 0) return;
     buffer_.insert(buffer_.end(), pcm, pcm + n_samples);
     update_mel();
+    if (!allow_step) return;
 
     const int rate = hp().sample_rate;
     const double new_sec = static_cast<double>(static_cast<int>(buffer_.size()) - last_run_samples_) / rate;
